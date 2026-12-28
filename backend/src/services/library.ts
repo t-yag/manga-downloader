@@ -85,6 +85,9 @@ async function forceRelogin(
   if (!plugin?.auth) {
     throw new Error("セッションが無効です。アカウント設定からログインしてください");
   }
+  if (account.pluginId === "booklive") {
+    throw new Error("BookLive のセッションが無効です。設定の「ログイン」から再ログインしてください");
+  }
   const canAutoRelogin = plugin.manifest?.loginMethods?.includes("credentials") ?? false;
   if (!canAutoRelogin) {
     throw new Error("セッションが無効です。アカウント設定からログインしてください");

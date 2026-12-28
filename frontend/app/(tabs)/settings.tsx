@@ -22,6 +22,7 @@ import {
   createAccount,
   updateAccount,
   loginAccount,
+  submitLoginEmailCode,
   deleteAccount,
   clearAccountSession,
   importCookies,
@@ -87,6 +88,8 @@ export default function SettingsScreen() {
   const [newAccPassword, setNewAccPassword] = useState("");
   const [cookieValues, setCookieValues] = useState<Record<string, string>>({});
   const [cookieExpires, setCookieExpires] = useState<Record<string, string>>({});
+  const [emailChallenge, setEmailChallenge] = useState<{ accountId: number; id: string } | null>(null);
+  const [emailCode, setEmailCode] = useState("");
   const [showAuthInfo, setShowAuthInfo] = useState(false);
   const [editingCredentials, setEditingCredentials] = useState(false);
 
@@ -232,6 +235,17 @@ export default function SettingsScreen() {
     },
   });
 
+  const startCredentialLogin = async (accountId: number) => {
+    const result = await loginAccount(accountId);
+    if (result.challengeId) {
+      setEmailCode("");
+      setEmailChallenge({ accountId, id: result.challengeId });
+    } else if (result.success) {
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      toast.success("ログインしました。");
+    }
+  };
+
   const addAccountMutation = useMutation({
     mutationFn: ({ pluginId, method }: { pluginId: string; method: LoginMethod }) => {
       if (method === "credentials") {
@@ -251,8 +265,7 @@ export default function SettingsScreen() {
         setExpandedPluginId(null);
         toast.success("アカウントを追加しました。ログイン中...");
         try {
-          await loginAccount(account.id);
-          toast.success("ログインしました。");
+          await startCredentialLogin(account.id);
         } catch (err: any) {
           toast.error("ログイン失敗", { description: err.message });
         }
@@ -357,14 +370,29 @@ export default function SettingsScreen() {
   });
 
   const loginMutation = useMutation({
-    mutationFn: (accountId: number) => loginAccount(accountId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["accounts"] });
-      toast.success("ログインしました。");
-    },
+    mutationFn: startCredentialLogin,
     onError: (err: Error) => {
       toast.error("ログイン失敗", { description: err.message });
     },
+  });
+
+  const emailCodeMutation = useMutation({
+    mutationFn: async (cancel: boolean) => {
+      if (!emailChallenge) return;
+      const code = cancel ? null : emailCode.trim();
+      setEmailCode("");
+      return submitLoginEmailCode(emailChallenge.accountId, emailChallenge.id, code);
+    },
+    onSuccess: (result) => {
+      if (result?.success) {
+        queryClient.invalidateQueries({ queryKey: ["accounts"] });
+        toast.success("ログインしました。");
+      }
+    },
+    onError: (err: Error, cancel) => {
+      if (!cancel) toast.error("ログイン失敗", { description: err.message });
+    },
+    onSettled: () => setEmailChallenge(null),
   });
 
   const browserLoginMutation = useMutation({
@@ -764,7 +792,7 @@ export default function SettingsScreen() {
                                 active && styles.methodBtnTextActive,
                                 !enabled && styles.methodBtnTextDisabled,
                               ]}>
-                                {LOGIN_METHOD_INFO[m].short}
+                                {p.id === "booklive" && m === "credentials" ? "ログイン" : LOGIN_METHOD_INFO[m].short}
                               </Text>
                               {enabled && (
                                 <Ionicons
@@ -1081,6 +1109,57 @@ export default function SettingsScreen() {
       </View>
 
       <View style={{ height: 40 }} />
+
+      <Modal
+        visible={emailChallenge !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!emailCodeMutation.isPending) emailCodeMutation.mutate(true);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>BookLive の認証コード</Text>
+            <Text style={styles.cookieHint}>
+              登録メールアドレスに届いた認証コードを入力してください。
+            </Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="メールの認証コード"
+              placeholder="認証コード"
+              placeholderTextColor={colors.textMuted}
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={12}
+              value={emailCode}
+              editable={!emailCodeMutation.isPending}
+              onChangeText={(value) => setEmailCode(value.replace(/[^A-Za-z0-9]/g, ""))}
+            />
+            <View style={styles.loginFormButtons}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                disabled={emailCodeMutation.isPending}
+                onPress={() => emailCodeMutation.mutate(true)}
+              >
+                <Text style={styles.cancelBtnText}>キャンセル</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.btn, { flex: 1 }]}
+                disabled={emailCodeMutation.isPending || emailCode.length < 4}
+                onPress={() => emailCodeMutation.mutate(false)}
+              >
+                {emailCodeMutation.isPending ? (
+                  <ActivityIndicator color={colors.white} size="small" />
+                ) : (
+                  <Text style={styles.btnText}>認証する</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Auth methods help modal */}
       <Modal

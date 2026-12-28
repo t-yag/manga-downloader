@@ -7,6 +7,7 @@
  */
 
 import fs from "fs/promises";
+import type { Page } from "puppeteer";
 import { validateBookLiveCookies } from "./session.js";
 import { logger } from "../../logger.js";
 import { launchBrowser } from "../browser.js";
@@ -22,6 +23,42 @@ const BOOKLIVE_LOGIN_URL = "https://booklive.jp/login";
 
 /** Timeout for manual login (5 minutes) */
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+
+const CODE_INPUT = "input[data-manga-downloader-email-code]";
+const CODE_SUBMIT = "[data-manga-downloader-email-submit]";
+
+async function findEmailCodeForm(page: Page): Promise<boolean> {
+  return page.evaluate((inputMarker, submitMarker) => {
+    if (location.origin !== "https://booklive.jp") return false;
+
+    for (const form of Array.from(document.forms)) {
+      if (new URL(form.action, location.href).origin !== location.origin) continue;
+      const submit = [...form.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+        'button, input[type="submit"], input[type="button"]',
+      )].find((button) => !button.disabled && button.getClientRects().length > 0 &&
+        /^(確定|認証する|認証|確認する|確認)$/.test((button.textContent?.trim() || button.value).trim()) &&
+        (!button.hasAttribute("formaction") || new URL(button.formAction).origin === location.origin));
+      if (!submit) continue;
+
+      const inputs = [...form.querySelectorAll<HTMLInputElement>("input")].filter((input) =>
+        !input.disabled && !input.readOnly && input.getClientRects().length > 0 &&
+        ["text", "tel", "number", "password"].includes(input.type));
+      const namedInput = inputs.find((input) =>
+        input.autocomplete === "one-time-code" ||
+        /otp|auth.*code|verif.*code|one.?time|mfa.*code/i.test(input.name + " " + input.id) ||
+        Array.from(input.labels ?? []).some((label) => label.textContent?.includes("認証コード")));
+      const input = namedInput ?? (inputs.length === 1 &&
+        document.body.innerText.includes("認証コード") && !form.querySelector('input[name="pswd"]')
+        ? inputs[0] : undefined);
+      if (!input) continue;
+
+      input.setAttribute(inputMarker, "");
+      submit.setAttribute(submitMarker, "");
+      return true;
+    }
+    return false;
+  }, "data-manga-downloader-email-code", "data-manga-downloader-email-submit");
+}
 
 export class BookLiveAuth implements AuthProvider {
   private session: SessionData | null = null;
@@ -43,7 +80,10 @@ export class BookLiveAuth implements AuthProvider {
     ];
   }
 
-  async login(credentials: Record<string, string>): Promise<boolean> {
+  async login(
+    credentials: Record<string, string>,
+    requestCode?: () => Promise<string | null>,
+  ): Promise<boolean> {
     const { email, password } = credentials;
     const hasCredentials = email && password;
 
@@ -54,11 +94,11 @@ export class BookLiveAuth implements AuthProvider {
     );
 
     const browser = await launchBrowser({ headless: hasCredentials ? true : false });
-    const page = await browser.newPage();
-    page.setDefaultTimeout(LOGIN_TIMEOUT_MS);
-    page.setDefaultNavigationTimeout(LOGIN_TIMEOUT_MS);
-
+    let submittedCode = false;
     try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(LOGIN_TIMEOUT_MS);
+      page.setDefaultNavigationTimeout(LOGIN_TIMEOUT_MS);
       // Navigate to login page
       await page.goto(BOOKLIVE_LOGIN_URL, {
         waitUntil: "networkidle2",
@@ -79,16 +119,10 @@ export class BookLiveAuth implements AuthProvider {
           throw new Error("Login button not found");
         }
 
-        await submitButton.click();
-
-        try {
-          await page.waitForNavigation({
-            waitUntil: "networkidle2",
-            timeout: 15000,
-          });
-        } catch {
-          // Navigation timeout can be ignored
-        }
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => null),
+          submitButton.click(),
+        ]);
 
         // Handle reCAPTCHA if triggered
         if (page.url().includes("/login/recaptcha")) {
@@ -111,13 +145,34 @@ export class BookLiveAuth implements AuthProvider {
           c.domain === "booklive.jp" || c.domain.endsWith(".booklive.jp")));
       };
 
-      const deadline = Date.now() + LOGIN_TIMEOUT_MS;
+      let deadline = Date.now() + LOGIN_TIMEOUT_MS;
+      let loggedIn = false;
       while (Date.now() < deadline) {
-        if (await hasAuthCookies()) break;
-        await new Promise((r) => setTimeout(r, 2000));
+        if (hasCredentials && await findEmailCodeForm(page).catch(() => false)) {
+          if (submittedCode || !requestCode) return false;
+          const code = await requestCode();
+          if (!code || !(await findEmailCodeForm(page))) return false;
+
+          submittedCode = true;
+          await page.evaluate((selector) => {
+            const input = document.querySelector<HTMLInputElement>(selector);
+            if (input) input.value = "";
+          }, CODE_INPUT);
+          await page.type(CODE_INPUT, code, { delay: 40 });
+          await Promise.all([
+            page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => null),
+            page.click(CODE_SUBMIT),
+          ]);
+          deadline = Date.now() + 15000;
+          continue;
+        }
+        if (await hasAuthCookies()) {
+          loggedIn = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
       }
 
-      const loggedIn = await hasAuthCookies();
       await cdpClient.detach();
 
       if (!loggedIn) {
@@ -159,7 +214,7 @@ export class BookLiveAuth implements AuthProvider {
       log.info(`Login successful (${blCookies.length} cookies captured)`);
       return true;
     } catch (error: any) {
-      log.error(`Login failed: ${error.message}`);
+      log.error(submittedCode ? "Login failed after submitting the email code" : `Login failed: ${error.message}`);
       return false;
     } finally {
       await browser.close();

@@ -319,9 +319,16 @@ export function deleteAccount(id: number) {
 }
 
 export function loginAccount(id: number, loginMethod?: LoginMethod) {
-  return request<{ success: boolean; message: string }>(`/api/accounts/${id}/login`, {
+  return request<{ success: boolean; message: string; challengeId?: string }>(`/api/accounts/${id}/login`, {
     method: "POST",
     body: JSON.stringify(loginMethod ? { method: loginMethod } : {}),
+  });
+}
+
+export function submitLoginEmailCode(id: number, challengeId: string, code: string | null) {
+  return request<{ success: boolean; message: string }>(`/api/accounts/${id}/login/email-code`, {
+    method: "POST",
+    body: JSON.stringify({ challengeId, code }),
   });
 }
 
