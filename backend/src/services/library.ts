@@ -447,7 +447,26 @@ export async function syncTitle(
     };
   }
 
-  // 6. Promote free volumes
+  // Check availability before changing any saved volume statuses.
+  const checkTargetVols = db
+    .select()
+    .from(schema.volumes)
+    .where(eq(schema.volumes.libraryId, title.id))
+    .all()
+    .filter((v) => v.status !== "done" && v.status !== "queued" && v.status !== "downloading");
+
+  let availabilityResults: VolumeAvailability[] = [];
+  if (checkTargetVols.length > 0 && plugin.availabilityChecker) {
+    const session = await resolveSessionWithRelogin(title.pluginId, accountId);
+    const volumeQueries = checkTargetVols.map((v) => ({ volume: v.volumeNum, unit: v.unit ?? "vol" }));
+    availabilityResults = await withSessionRetry(
+      title.pluginId, accountId, session,
+      (s) => plugin.availabilityChecker!.checkAvailability(title.titleId, volumeQueries, s),
+    );
+
+  }
+
+  // Promote free volumes after the availability check succeeds.
   const now = new Date().toISOString();
   const allVols = db
     .select()
@@ -472,23 +491,7 @@ export async function syncTitle(
     }
   }
 
-  // 7. Check availability for non-done/queued/downloading volumes
-  const checkTargetVols = db
-    .select()
-    .from(schema.volumes)
-    .where(eq(schema.volumes.libraryId, title.id))
-    .all()
-    .filter((v) => v.status !== "done" && v.status !== "queued" && v.status !== "downloading");
-
-  let availabilityResults: VolumeAvailability[] = [];
-  if (checkTargetVols.length > 0 && plugin.availabilityChecker) {
-    const session = await resolveSessionWithRelogin(title.pluginId, accountId);
-    const volumeQueries = checkTargetVols.map((v) => ({ volume: v.volumeNum, unit: v.unit ?? "vol" }));
-    availabilityResults = await withSessionRetry(
-      title.pluginId, accountId, session,
-      (s) => plugin.availabilityChecker!.checkAvailability(title.titleId, volumeQueries, s),
-    );
-
+  if (availabilityResults.length > 0) {
     // Update volume statuses
     const checkNow = new Date().toISOString();
     for (const result of availabilityResults) {
@@ -497,7 +500,7 @@ export async function syncTitle(
       );
       if (!vol || vol.status === "queued" || vol.status === "downloading") continue;
 
-      let newStatus: "available" | "unavailable";
+      let newStatus: "available" | "unavailable" | "unknown";
       let newReason: string;
       if (result.available) {
         newStatus = "available";
@@ -506,7 +509,7 @@ export async function syncTitle(
         newStatus = "available";
         newReason = "free";
       } else {
-        newStatus = "unavailable";
+        newStatus = result.reason === "unknown" ? "unknown" : "unavailable";
         newReason = result.reason;
       }
 
@@ -826,7 +829,7 @@ export async function checkTitleAvailability(
     );
     if (!vol || vol.status === "queued" || vol.status === "downloading") continue;
 
-    let newStatus: "available" | "unavailable";
+    let newStatus: "available" | "unavailable" | "unknown";
     let newReason: string;
     if (result.available) {
       newStatus = "available";
@@ -835,7 +838,7 @@ export async function checkTitleAvailability(
       newStatus = "available";
       newReason = "free";
     } else {
-      newStatus = "unavailable";
+      newStatus = result.reason === "unknown" ? "unknown" : "unavailable";
       newReason = result.reason;
     }
 

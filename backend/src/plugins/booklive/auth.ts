@@ -108,7 +108,7 @@ export class BookLiveAuth implements AuthProvider {
         const { cookies } = await cdpClient.send("Network.getAllCookies");
         return cookies.some(
           (c: any) =>
-            c.name === "BL_MEM" && c.domain.includes("booklive.jp"),
+            c.name === "BL_TK" && c.value && /(^|\.)booklive\.jp$/.test(c.domain),
         );
       };
 

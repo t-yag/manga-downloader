@@ -931,7 +931,7 @@ export default function SettingsScreen() {
                                     {" にログイン済みの状態でアクセス"}
                                   </Text>
                                   <Text style={styles.cookieHint}>
-                                    {"2. DevTools > Application > Cookies から以下の Value と Expires をコピー"}
+                                    {"2. DevTools > Application > Cookies から各 Cookie の Value と Expires をコピー（Session の場合は Expires を空欄にしてください）"}
                                   </Text>
                                 </View>
                                 {cookieNames.map((name) => (
