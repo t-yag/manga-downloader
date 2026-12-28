@@ -133,6 +133,8 @@ export function initDatabase(): void {
     }
   }
 
+  sqlite.exec("UPDATE volumes SET status = 'unknown' WHERE status = 'unavailable' AND availability_reason = 'unknown'");
+
   // Seed default hide rules for common noise tags (idempotent via INSERT OR IGNORE)
   const defaultHideRules = ["SALE", "広告掲載中"];
   const insertRule = sqlite.prepare(

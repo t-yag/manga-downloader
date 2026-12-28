@@ -104,13 +104,23 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
       signal: AbortSignal.timeout(30000),
     });
 
+    const loginRequired = "BookLive に再ログインし、設定で Cookie を更新してから同期してください";
+    if ([401, 403].includes(response.status) || (response.url && new URL(response.url).pathname.startsWith("/login"))) {
+      throw new Error(loginRequired);
+    }
     if (!response.ok) {
       log.error(`Failed to fetch title page: HTTP ${response.status}`);
-      return volumes.map((vq) => ({ volume: vq.volume, available: false, reason: "unknown" }));
+      throw new Error(`BookLive の作品ページを取得できませんでした (HTTP ${response.status})`);
     }
 
     const html = await response.text();
     const $ = cheerio.load(html);
+
+    const loginState = $("script:not([src])").map((_, script) =>
+      $(script).text().match(/^\s*(?:var|let|const)\s+isLogin\s*=\s*(true|false)\s*;/m)?.[1]
+    ).get()[0];
+    if (loginState === "false") throw new Error(loginRequired);
+    if (loginState !== "true") throw new Error("BookLive のログイン状態を確認できませんでした。購入状態の同期を中止しました");
 
     // Build a map of volume number → status
     const statusMap = new Map<number, {
@@ -259,7 +269,7 @@ export function createBookLivePlugin(): Plugin {
       version: "1.0.0",
       contentType: "series",
       loginMethods: ["credentials", "browser", "cookie_import"],
-      authCookieNames: ["PHPSESSID", "BL_MEM"],
+      authCookieNames: ["PHPSESSID", "BL_MEM", "BL_TK"],
       authUrl: "https://booklive.jp/login",
       authDomain: ".booklive.jp",
       supportedFeatures: {

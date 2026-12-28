@@ -46,7 +46,7 @@ test("Availability reads the actual purchased button format", async (t) => {
   const { createBookLivePlugin } = await import("../src/plugins/booklive/index.js");
   t.mock.method(globalThis, "fetch", (async (url: string) => new Response(String(url).includes("/my/top")
     ? '<a id="top_button_4" href="/my/top#">ようこそ！testさん</a><a href="/my/book-shelf">My本棚</a>'
-    : '<div class="item"><div class="button_area"><a class="bl-bviewer read_action btn_module small sl-bread_b" data-vol="001">読む</a></div></div><div class="item"><div class="button_area"><a class="cart_action" data-vol="002">カートに入れる</a></div></div>')) as typeof fetch);
+    : '<script>var isLogin = true;</script><div class="item"><div class="button_area"><a class="bl-bviewer read_action btn_module small sl-bread_b" data-vol="001">読む</a></div></div><div class="item"><div class="button_area"><a class="cart_action" data-vol="002">カートに入れる</a></div></div>')) as typeof fetch);
   const result=await createBookLivePlugin().availabilityChecker!.checkAvailability("184473",[{volume:1},{volume:2}],{cookies});
   assert.equal(result[0].available,true);assert.equal(result[0].reason,"purchased");
   assert.equal(result[1].available,false);assert.equal(result[1].reason,"not_purchased");
