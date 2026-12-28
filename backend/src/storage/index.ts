@@ -5,6 +5,7 @@ import { createWriteStream } from "fs";
 import { getSettingValue } from "../api/routes/settings.js";
 import { logger } from "../logger.js";
 import { renderTemplate, type TemplateVars } from "./template.js";
+import { createPageFilenameFormatter } from "./page-template.js";
 
 const log = logger.child({ module: "Storage" });
 
@@ -92,11 +93,32 @@ export async function ensureDir(dirPath: string): Promise<void> {
   await fs.mkdir(dirPath, { recursive: true });
 }
 
-/**
- * Zip a directory of page images and remove the source directory.
- * Returns the path to the created zip file.
- */
+async function resolvePageEntryNames(outputDir: string): Promise<Map<string, string>> {
+  const format = createPageFilenameFormatter(getSettingValue("download.pageFilenameTemplate"));
+  if (!format) throw new Error("Invalid page filename template");
+
+  const entries = await fs.readdir(outputDir, { withFileTypes: true });
+  // Current downloaders stage pages as page_001.ext or 0001.jpg.
+  const pages = entries.flatMap((entry) => {
+    const extension = path.extname(entry.name);
+    const stem = path.basename(entry.name, extension);
+    const match = entry.isFile() && extension && /^(?:page_)?([0-9]+)$/.exec(stem);
+    return match ? [{ name: entry.name, page: Number(match[1]), extension }] : [];
+  }).sort((a, b) => a.page - b.page);
+
+  const pageNames = new Map(pages.map(({ name, extension }, index) => [name, `${format(index + 1)}${extension}`]));
+  const archiveNames = new Set<string>();
+  for (const entry of entries) {
+    const name = pageNames.get(entry.name) ?? entry.name;
+    if (archiveNames.has(name)) throw new Error(`Duplicate ZIP entry name: ${name}`);
+    archiveNames.add(name);
+  }
+  return pageNames;
+}
+
+/** Zip a directory of page images and return the archive size in bytes. */
 export async function zipAndCleanup(outputDir: string, zipPath: string): Promise<number> {
+  const pageNames = await resolvePageEntryNames(outputDir);
   await fs.mkdir(path.dirname(zipPath), { recursive: true });
 
   const fileSize = await new Promise<number>((resolve, reject) => {
@@ -104,11 +126,15 @@ export async function zipAndCleanup(outputDir: string, zipPath: string): Promise
     const archive = archiver("zip", { zlib: { level: 0 } }); // store only, images are already compressed
 
     output.on("close", () => resolve(archive.pointer()));
+    output.on("error", reject);
     archive.on("error", reject);
 
     archive.pipe(output);
-    archive.directory(outputDir, false);
-    archive.finalize();
+    archive.directory(outputDir, false, (entry) => {
+      entry.name = pageNames.get(entry.name) ?? entry.name;
+      return entry;
+    });
+    archive.finalize().catch(reject);
   });
 
   // Remove the source directory

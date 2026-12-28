@@ -73,6 +73,7 @@ const LOGIN_METHOD_INFO: Record<LoginMethod, {
 };
 
 const ALL_LOGIN_METHODS = Object.keys(LOGIN_METHOD_INFO) as LoginMethod[];
+const DEFAULT_PAGE_FILENAME_TEMPLATE = "{page:3}";
 
 export default function SettingsScreen() {
   const queryClient = useQueryClient();
@@ -91,7 +92,9 @@ export default function SettingsScreen() {
 
   const [basePath, setBasePath] = useState("");
   const [pathTemplate, setPathTemplate] = useState("");
+  const [pageFilenameTemplate, setPageFilenameTemplate] = useState(DEFAULT_PAGE_FILENAME_TEMPLATE);
   const [showTemplateInfo, setShowTemplateInfo] = useState(false);
+  const [showPageTemplateInfo, setShowPageTemplateInfo] = useState(false);
 
   // Discord settings
   const [discordBotToken, setDiscordBotToken] = useState("");
@@ -104,23 +107,31 @@ export default function SettingsScreen() {
     queryFn: getSettings,
     enabled: connected === true,
   });
+  const savedPageFilenameTemplate = (settings?.["download.pageFilenameTemplate"] as string) ?? DEFAULT_PAGE_FILENAME_TEMPLATE;
 
   useEffect(() => {
     if (settings) {
       setBasePath((settings["download.basePath"] as string) ?? "./data/downloads");
       setPathTemplate((settings["download.pathTemplate"] as string) ?? "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]");
+      setPageFilenameTemplate(savedPageFilenameTemplate);
       setDiscordBotToken((settings["discord.botToken"] as string) ?? "");
       setDiscordChannelId((settings["discord.channelId"] as string) ?? "");
       setDiscordBotEnabled((settings["discord.botEnabled"] as boolean) ?? false);
     }
-  }, [settings]);
+  }, [settings, savedPageFilenameTemplate]);
 
   // Dirty detection for save buttons
   const downloadSettingsChanged =
     connected === true &&
     settings != null &&
     (basePath !== ((settings["download.basePath"] as string) ?? "./data/downloads") ||
-      pathTemplate !== ((settings["download.pathTemplate"] as string) ?? "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]"));
+      pathTemplate !== ((settings["download.pathTemplate"] as string) ?? "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]") ||
+      pageFilenameTemplate !== savedPageFilenameTemplate);
+
+  const pageFilenamePreview = pageFilenameTemplate.replace(
+    /\{page(?::([1-9][0-9]?))?\}/,
+    (_, width: string | undefined) => "1".padStart(Number(width ?? 1), "0"),
+  );
 
   const discordSettingsChanged =
     connected === true &&
@@ -181,6 +192,7 @@ export default function SettingsScreen() {
       updateSettings({
         "download.basePath": basePath,
         "download.pathTemplate": pathTemplate,
+        "download.pageFilenameTemplate": pageFilenameTemplate,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["settings"] });
@@ -510,6 +522,52 @@ export default function SettingsScreen() {
             .replace(/\\\\/g, "\\")
             .replace(/\[([^\]]*)\]/g, "$1")}.zip
         </Text>
+        <View style={styles.fieldLabelRow}>
+          <Text style={[styles.fieldLabel, { marginTop: 0, marginBottom: 0 }]}>ページ名テンプレート（ZIP内）</Text>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="ページ名テンプレートで使える変数"
+            accessibilityState={{ expanded: showPageTemplateInfo }}
+            onPress={() => setShowPageTemplateInfo((v) => !v)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Ionicons
+              name={showPageTemplateInfo ? "information-circle" : "information-circle-outline"}
+              size={16}
+              color={showPageTemplateInfo ? colors.accentLight : colors.textMuted}
+            />
+          </TouchableOpacity>
+        </View>
+        {showPageTemplateInfo && (
+          <View style={styles.templateInfoBox}>
+            <Text style={styles.templateInfoTitle}>テンプレート変数</Text>
+            <View style={styles.templateInfoRow}>
+              <Text style={styles.templateInfoVar}>{"{page}"}</Text>
+              <Text style={styles.templateInfoDesc}>1から始まるページ番号（1、2、3…）</Text>
+            </View>
+            <View style={styles.templateInfoRow}>
+              <Text style={styles.templateInfoVar}>{"{page:N}"}</Text>
+              <Text style={styles.templateInfoDesc}>
+                {"最低N桁になるようにゼロ埋め（Nは1〜99。例 {page:3} → 001）"}
+              </Text>
+            </View>
+            <Text style={[styles.templateInfoDesc, { flex: 0, marginTop: 4 }]}>
+              {"変数を1つ指定してください。例として page_{page:3} は page_001.jpg になります。拡張子は自動で付きます。"}
+            </Text>
+          </View>
+        )}
+        <TextInput
+          style={styles.input}
+          value={pageFilenameTemplate}
+          onChangeText={setPageFilenameTemplate}
+          placeholder={DEFAULT_PAGE_FILENAME_TEMPLATE}
+          placeholderTextColor={colors.textMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        {pageFilenamePreview !== pageFilenameTemplate && (
+          <Text style={styles.templatePreview}>例: {pageFilenamePreview}.jpg</Text>
+        )}
         <TouchableOpacity
           style={[styles.btn, { marginTop: 4 }, !downloadSettingsChanged && styles.btnDisabled]}
           onPress={() => updateDownloadSettingsMutation.mutate()}

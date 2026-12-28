@@ -2,10 +2,12 @@ import type { FastifyInstance } from "fastify";
 import { db, schema } from "../../db/index.js";
 import { eq } from "drizzle-orm";
 import { restartDiscordBot } from "../../discord/bot.js";
+import { createPageFilenameFormatter, DEFAULT_PAGE_FILENAME_TEMPLATE } from "../../storage/page-template.js";
 
 const DEFAULT_SETTINGS: Record<string, unknown> = {
   "download.basePath": "./data/downloads",
   "download.pathTemplate": "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]",
+  "download.pageFilenameTemplate": DEFAULT_PAGE_FILENAME_TEMPLATE,
   "download.concurrency": 1,
   "download.retryCount": 3,
   "download.requestInterval": 0,
@@ -59,8 +61,14 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // Update settings (partial update)
-  app.put("/api/settings", async (request) => {
+  app.put("/api/settings", async (request, reply) => {
     const body = request.body as Record<string, unknown>;
+
+    if ("download.pageFilenameTemplate" in body && !createPageFilenameFormatter(body["download.pageFilenameTemplate"])) {
+      return reply.status(400).send({
+        error: "ページ名テンプレートには {page} または {page:3} などを1つ指定してください。桁数は1〜99で、ファイル名に使える文字を指定してください。",
+      });
+    }
 
     for (const [key, value] of Object.entries(body)) {
       const jsonValue = JSON.stringify(value);
