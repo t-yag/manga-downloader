@@ -5,6 +5,7 @@ import { registry } from "../../plugins/registry.js";
 import fs from "fs/promises";
 import path from "path";
 import { BookLiveAuth } from "../../plugins/booklive/auth.js";
+import { BookLiveEmailChallenge } from "../../plugins/booklive/email-challenge.js";
 import { normalizeImportedCookies } from "../../plugins/import-cookies.js";
 
 /** Check if a cookie file exists and read basic session info */
@@ -45,7 +46,13 @@ async function getSessionStatus(
   }
 }
 
+type LoginResult = { success: true; message: string } | { status: number; error: string };
+
 export async function accountRoutes(app: FastifyInstance): Promise<void> {
+  const bookLiveLogins = new Map<number, {
+    challenge: BookLiveEmailChallenge;
+    completion: Promise<LoginResult>;
+  }>();
   // List accounts (credentials are masked, includes session status)
   app.get("/api/accounts", async () => {
     const accts = db.select().from(schema.accounts).all();
@@ -167,37 +174,87 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(400).send({ error: "Plugin does not support auth" });
     }
 
-    try {
-      // When method is "browser", pass empty credentials to trigger non-headless browser
-      const credentials = method === "browser" ? {} : JSON.parse(account.credentials);
-      const success = await plugin.auth.login(credentials);
-
-      if (!success) {
-        return reply.status(401).send({ error: "Login failed" });
-      }
-
-      if (!account.cookiePath) {
-        return reply.status(500).send({ error: "Account has no cookie path configured" });
-      }
-
-      // Ensure cookies directory exists
-      const cookieDir = path.dirname(account.cookiePath);
-      await fs.mkdir(cookieDir, { recursive: true });
-
-      // Save session cookies to file
-      await plugin.auth.saveSession(account.cookiePath);
-
-      // Update lastLoginAt
-      db.update(schema.accounts)
-        .set({ updatedAt: new Date().toISOString() })
-        .where(eq(schema.accounts.id, Number(id)))
-        .run();
-
-      return { success: true, message: "Login successful" };
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      return reply.status(500).send({ error: `Login failed: ${msg}` });
+    if (!account.cookiePath) {
+      return reply.status(500).send({ error: "Account has no cookie path configured" });
     }
+
+    const auth = account.pluginId === "booklive" ? new BookLiveAuth() : plugin.auth;
+    const challenge = auth instanceof BookLiveAuth && method !== "browser"
+      ? new BookLiveEmailChallenge()
+      : undefined;
+
+    if (bookLiveLogins.has(account.id)) {
+      return reply.status(409).send({ error: "BookLive のログインが進行中です" });
+    }
+
+    const login = async (cookiePath: string): Promise<LoginResult> => {
+      try {
+        const credentials = method === "browser" ? {} : JSON.parse(account.credentials);
+        if (challenge && (!credentials.email || !credentials.password)) {
+          return { status: 400, error: "BookLive のメールアドレスとパスワードを入力してください" };
+        }
+        const success = auth instanceof BookLiveAuth
+          ? await auth.login(credentials, challenge?.requestCode)
+          : await auth.login(credentials);
+        if (!success) {
+          return { status: 401, error: challenge
+            ? "BookLive のログインを完了できませんでした。メールアドレス、パスワード、認証コードを確認してやり直してください"
+            : "Login failed" };
+        }
+
+        const current = db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+        if (current?.cookiePath !== cookiePath || current.credentials !== account.credentials) {
+          return { status: 409, error: "アカウント情報が変更されました。ログインをやり直してください" };
+        }
+        await fs.mkdir(path.dirname(cookiePath), { recursive: true });
+        await auth.saveSession(cookiePath);
+
+        db.update(schema.accounts)
+          .set({ updatedAt: new Date().toISOString() })
+          .where(eq(schema.accounts.id, account.id))
+          .run();
+
+        return { success: true, message: "Login successful" };
+      } catch {
+        return { status: 500, error: "ログインを完了できませんでした" };
+      }
+    };
+
+    const completion = login(account.cookiePath);
+    if (challenge) {
+      bookLiveLogins.set(account.id, { challenge, completion });
+      void completion.finally(() => bookLiveLogins.delete(account.id));
+
+      const result = await Promise.race([
+        completion,
+        challenge.requested.then(() => ({ challengeId: challenge.id })),
+      ]);
+      if ("status" in result) return reply.status(result.status).send({ error: result.error });
+      if ("challengeId" in result) {
+        return { success: false, challengeId: result.challengeId, message: "メールの認証コードを入力してください" };
+      }
+      return result;
+    }
+
+    const result = await completion;
+    if ("status" in result) return reply.status(result.status).send({ error: result.error });
+    return result;
+  });
+
+  app.post("/api/accounts/:id/login/email-code", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { challengeId, code } = (request.body as { challengeId?: string; code?: string | null }) ?? {};
+    const login = bookLiveLogins.get(Number(id));
+    if (code !== null && (typeof code !== "string" || !/^[A-Za-z0-9]{4,12}$/.test(code))) {
+      return reply.status(400).send({ error: "メールに記載された認証コードを入力してください" });
+    }
+    if (!login || login.challenge.id !== challengeId || !login.challenge.respond(code ?? null)) {
+      return reply.status(409).send({ error: "認証コードの受付は終了しました。ログインをやり直してください" });
+    }
+    const result = await login.completion;
+    if (code === null) return { success: false, message: "ログインをキャンセルしました" };
+    if ("status" in result) return reply.status(result.status).send({ error: result.error });
+    return result;
   });
 
   // Import cookies from structured auth cookie data
