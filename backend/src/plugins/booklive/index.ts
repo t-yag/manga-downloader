@@ -250,7 +250,9 @@ class BookLiveDownloader implements Downloader {
     job: DownloadJob,
     session: SessionData | null
   ): AsyncGenerator<DownloadProgress, DownloadResult> {
-    const engine = new BinbEngine();
+    const engine = new BinbEngine(
+      process.env.BOOKLIVE_DEBUG_STRIPS === "1" ? "data/booklive-debug" : undefined,
+    );
 
     try {
       await engine.init(job.readerUrl, job.outputDir, session?.cookies || null);
