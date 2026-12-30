@@ -1,6 +1,7 @@
 import { db, schema } from "../db/index.js";
 import { eq } from "drizzle-orm";
 import { jobQueue, type QueuedJob } from "./queue.js";
+import { refreshBookLiveVolume } from "../plugins/booklive/index.js";
 import { registry } from "../plugins/registry.js";
 import type { DownloadJob, SessionData } from "../plugins/base.js";
 import { getSettingValue } from "../api/routes/settings.js";
@@ -196,6 +197,26 @@ export class Worker {
     this.runningJobs.set(queuedJob.id, { abortController, outputDir, zipPath });
 
     try {
+      if (queuedJob.pluginId === "booklive" && volumeData.availabilityReason === "free") {
+        const current = await refreshBookLiveVolume(
+          plugin.availabilityChecker!, libraryData.titleId, volumeData.volumeNum, session, volumeMeta,
+        );
+        if (abortController.signal.aborted) {
+          await jobQueue.cancel(queuedJob.id);
+          return;
+        }
+        downloadJob.readerUrl = current.metadata.readerUrl;
+        downloadJob.contentKey = current.metadata.contentKey;
+        db.update(schema.volumes)
+          .set({
+            metadata: JSON.stringify(current.metadata),
+            availabilityReason: current.reason,
+            checkedAt: new Date().toISOString(),
+          })
+          .where(eq(schema.volumes.id, volumeData.id))
+          .run();
+      }
+
       const generator = plugin.downloader.download(downloadJob, session);
 
       for await (const progress of generator) {
