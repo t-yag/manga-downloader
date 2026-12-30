@@ -81,6 +81,25 @@ backend/data/
   downloads/   # ダウンロード済みファイル
 ```
 
+#### BookLiveの画像結合を調べる
+
+通常は無効です。Dockerでは以下のコマンドで起動し、Web UIから対象の巻をダウンロードします。
+
+```bash
+BOOKLIVE_DEBUG_STRIPS=1 docker compose up -d --build
+```
+
+ローカル開発では `backend` で `BOOKLIVE_DEBUG_STRIPS=1 pnpm dev` を実行します。
+
+`backend/data/booklive-debug/job_<ジョブID>_<識別子>/page_001/` などに、結合前の画像と
+`layout.json` が残ります。各画像の `top` と `left` はページ左上からの距離、
+`width` と `height` は表示サイズです（すべてCSSピクセル）。
+`sourceWidth` と `sourceHeight` は元画像のピクセル数です。取得できなかった画像は `file: null` になります。
+
+有効な間はBookLiveの全巻が対象です。ダウンロード完了後に
+`BOOKLIVE_DEBUG_STRIPS=0 docker compose up -d backend` で無効にできます。
+記録したデータは通常のZIPには含まれず、自動削除されません。
+
 #### フロントエンドからバックエンドへの接続
 
 フロントエンドの設定画面でサーバーURLを指定します。
