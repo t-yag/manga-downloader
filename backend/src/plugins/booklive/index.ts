@@ -148,8 +148,8 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
 
           let overrideReaderUrl: string | undefined;
           let overrideContentKey: string | undefined;
-          if (btnTitleId && btnTitleId !== titleId) {
-            const cid = `${btnTitleId}_${volStr}`;
+          if (btnTitleId && /^\d+$/.test(btnTitleId)) {
+            const cid = `${btnTitleId}_${String(vol).padStart(3, "0")}`;
             overrideReaderUrl = `https://booklive.jp/bviewer/?cid=${cid}`;
             overrideContentKey = cid;
           }
@@ -159,50 +159,23 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
         }
       }
 
-      // Free: a.free_reading
-      // Free volumes use a different title_id (e.g. 60218666 instead of 10015738).
-      // The href contains the free title_id: /purchase/product/title_id/{freeTitleId}/vol_no/{vol}/...
-      // We must override the readerUrl to use cid={freeTitleId}_{vol} for full-page download.
-      const freeBtn = $area.find("a.free_reading");
+      // Current buttons use data attributes, older pages use a purchase link.
+      const freeBtn = $area.find("a.free_reading").first();
       if (freeBtn.length) {
-        let vol: number | null = null;
-        let overrideReaderUrl: string | undefined;
-        let overrideContentKey: string | undefined;
-
-        const href = freeBtn.attr("href") || "";
-
-        // Extract free title_id and vol_no from href
-        const freeTitleMatch = href.match(/title_id\/(\d+)\/vol_no\/(\d+)/);
-        if (freeTitleMatch) {
-          const freeTitleId = freeTitleMatch[1];
-          vol = parseInt(freeTitleMatch[2], 10);
-          const paddedVol = String(vol).padStart(3, "0");
-          const freeCid = `${freeTitleId}_${paddedVol}`;
-          overrideReaderUrl = `https://booklive.jp/bviewer/?cid=${freeCid}`;
-          overrideContentKey = freeCid;
-        } else {
-          // Fallback: try vol_no only
-          const volNoMatch = href.match(/vol_no\/(\d+)/);
-          if (volNoMatch) {
-            vol = parseInt(volNoMatch[1], 10);
-          }
-        }
-
-        // Fallback: cart button in the same .item
-        if (vol === null) {
-          const $item = $area.closest(".item");
-          const cartBtn = $item.find("a.cart_action[data-vol]");
-          if (cartBtn.length) {
-            vol = parseInt(cartBtn.attr("data-vol")!, 10);
-          }
-        }
-
-        if (vol !== null) {
+        const href = freeBtn.attr("href") ?? "";
+        const freeTitleId = freeBtn.attr("data-title")?.match(/^\d+$/)?.[0]
+          ?? href.match(/title_id\/(\d+)/)?.[1];
+        const volStr = freeBtn.attr("data-vol")?.match(/^\d+$/)?.[0]
+          ?? href.match(/vol_no\/(\d+)/)?.[1]
+          ?? $area.closest(".item").find("a.cart_action[data-vol]").attr("data-vol");
+        if (freeTitleId && volStr && /^\d+$/.test(volStr)) {
+          const vol = Number(volStr);
+          const cid = `${freeTitleId}_${String(vol).padStart(3, "0")}`;
           statusMap.set(vol, {
             available: true,
             reason: "free",
-            overrideReaderUrl,
-            overrideContentKey,
+            overrideReaderUrl: `https://booklive.jp/bviewer/?cid=${cid}`,
+            overrideContentKey: cid,
           });
         }
         return;
@@ -243,6 +216,29 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
 
     return results;
   }
+}
+
+export async function refreshBookLiveVolume(
+  checker: AvailabilityChecker,
+  titleId: string,
+  volume: number,
+  session: SessionData | null,
+  metadata: Record<string, unknown>,
+) {
+  const [current] = await checker.checkAvailability(titleId, [{ volume }], session);
+  if (!current?.available || !current.overrideContentKey || !current.overrideReaderUrl) {
+    throw new Error(current?.reason === "not_purchased"
+      ? "BookLive でこの巻は現在無料公開されていません"
+      : "BookLive の最新の閲覧情報を確認できませんでした");
+  }
+  return {
+    reason: current.reason,
+    metadata: {
+      ...metadata,
+      readerUrl: current.overrideReaderUrl,
+      contentKey: current.overrideContentKey,
+    },
+  };
 }
 
 class BookLiveDownloader implements Downloader {
