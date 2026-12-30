@@ -8,6 +8,8 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   "download.basePath": "./data/downloads",
   "download.pathTemplate": "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]",
   "download.pageFilenameTemplate": DEFAULT_PAGE_FILENAME_TEMPLATE,
+  "download.removeKindleAuthorRoles": false,
+  "download.removeKindleAuthorSpaces": false,
   "download.concurrency": 1,
   "download.retryCount": 3,
   "download.requestInterval": 0,

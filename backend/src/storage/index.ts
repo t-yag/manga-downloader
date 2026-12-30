@@ -60,13 +60,26 @@ export function resolveOutputPath(vars: PathTemplateVars): {
   const unitJaMap: Record<string, string> = { vol: "巻", ep: "話" };
   const unitJaStr = unitJaMap[unitStr] ?? unitStr;
 
+  let author = vars.author;
+  if (author && vars.plugin === "kindle" && getSettingValue<boolean>("download.removeKindleAuthorRoles") === true) {
+    author = author.replace(
+      /\s*[(（]\s*(?:著|著者|その他|原作|原案|作画|漫画|マンガ|イラスト|キャラクター原案|絵|文|編|編集|監修|訳|翻訳|企画・原案|脚本)\s*[)）](?=\s*(?:[,、，]|$))/g,
+      "",
+    );
+  }
+
+  if (author && vars.plugin === "kindle" && getSettingValue<boolean>("download.removeKindleAuthorSpaces") === true) {
+    // Keep spaces after author separators and before parenthesized roles.
+    author = author.replace(/([\p{L}\p{N}])[ 　]+(?=[\p{L}\p{N}])/gu, "$1");
+  }
+
   const templateVars: TemplateVars = {
     plugin: sanitize(vars.plugin),
     title: sanitize(vars.title),
     volume: vars.volume,
     unit: unitStr,
     unit_ja: unitJaStr,
-    author: vars.author ? sanitize(vars.author) : undefined,
+    author: author ? sanitize(author) : undefined,
     tags: tagsStr || undefined,
     tags_comma: tagsCommaStr || undefined,
   };
