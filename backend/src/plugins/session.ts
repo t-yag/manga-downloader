@@ -1,3 +1,4 @@
+import { BookLiveAuth } from "./booklive/auth.js";
 import { db, schema } from "../db/index.js";
 import { eq } from "drizzle-orm";
 import { registry } from "./registry.js";
@@ -21,8 +22,9 @@ export async function resolvePluginSession(
 
   if (!account?.cookiePath) return null;
 
-  const loaded = await plugin.auth.loadSession(account.cookiePath);
+  const auth = pluginId === "booklive" ? new BookLiveAuth() : plugin.auth;
+  const loaded = await auth.loadSession(account.cookiePath);
   if (!loaded) return null;
 
-  return plugin.auth.getSession();
+  return auth.getSession();
 }

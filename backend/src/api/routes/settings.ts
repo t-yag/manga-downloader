@@ -11,7 +11,8 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   "download.removeKindleAuthorRoles": false,
   "download.removeKindleAuthorSpaces": false,
   "download.removeKindleBlackBars": true,
-  "download.concurrency": 1,
+  "download.parallelProviders": true,
+  "download.concurrency": 0, // No global cap by default. Each provider runs one job.
   "download.retryCount": 3,
   "download.requestInterval": 0,
   "download.jobRetryCount": 1,
