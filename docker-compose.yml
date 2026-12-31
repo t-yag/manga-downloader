@@ -8,6 +8,7 @@ services:
     environment:
       - PORT=3000
       - BOOKLIVE_DEBUG_STRIPS=${BOOKLIVE_DEBUG_STRIPS:-0}
+      - KINDLE_DEBUG_PAGES=${KINDLE_DEBUG_PAGES:-0}
     restart: unless-stopped
 
   frontend:
