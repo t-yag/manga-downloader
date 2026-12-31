@@ -353,6 +353,12 @@ export class BinbEngine {
     };
   }
 
+  async getCookies(): Promise<CookieData[]> {
+    if (!this.browser) return [];
+    return (await this.browser.cookies()).map(({ name, value, domain, path, expires }) =>
+      ({ name, value, domain, path, expires }));
+  }
+
   async close() {
     if (this.browser) {
       await this.browser.close();

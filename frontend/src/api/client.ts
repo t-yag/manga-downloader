@@ -332,6 +332,12 @@ export function submitLoginEmailCode(id: number, challengeId: string, code: stri
   });
 }
 
+export function validateAccountSession(id: number) {
+  return request<{ valid: boolean; error?: string }>(`/api/accounts/${id}/validate`, {
+    method: "POST",
+  });
+}
+
 export function clearAccountSession(id: number) {
   return request<{ message: string }>(`/api/accounts/${id}/clear-session`, {
     method: "POST",

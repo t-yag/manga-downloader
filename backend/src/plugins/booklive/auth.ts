@@ -8,7 +8,7 @@
 
 import fs from "fs/promises";
 import type { Page } from "puppeteer";
-import { validateBookLiveCookies } from "./session.js";
+import { BookLiveSession, saveCookies, validateBookLiveCookies } from "./session.js";
 import { logger } from "../../logger.js";
 import { launchBrowser } from "../browser.js";
 import type {
@@ -141,8 +141,15 @@ export class BookLiveAuth implements AuthProvider {
       const cdpClient = await page.createCDPSession();
       const hasAuthCookies = async (): Promise<boolean> => {
         const { cookies } = await cdpClient.send("Network.getAllCookies");
-        return validateBookLiveCookies(cookies.filter((c: any) =>
-          c.domain === "booklive.jp" || c.domain.endsWith(".booklive.jp")));
+        const candidate = {
+          cookies: cookies
+            .filter(c => c.domain === "booklive.jp" || c.domain.endsWith(".booklive.jp"))
+            .map(({ name, value, domain, path, expires }) => ({ name, value, domain, path, expires })),
+        };
+        if (!await validateBookLiveCookies(candidate)) return false;
+        // The verification request can rotate PHPSESSID independently of Chromium.
+        this.session = candidate;
+        return true;
       };
 
       let deadline = Date.now() + LOGIN_TIMEOUT_MS;
@@ -179,39 +186,7 @@ export class BookLiveAuth implements AuthProvider {
         throw new Error("Login timed out: auth cookies not detected");
       }
 
-      log.info(`Login detected via auth cookies, current URL: ${page.url()}`);
-
-      // Wait for page to settle
-      await page.waitForNetworkIdle({ idleTime: 2000, timeout: 30000 }).catch(() => {
-        log.warn("Network idle timeout, proceeding with cookie capture...");
-      });
-      await new Promise((r) => setTimeout(r, 2000));
-
-      // Use CDP to get ALL cookies across all domains
-      const client = await page.createCDPSession();
-      const { cookies } = await client.send("Network.getAllCookies");
-      await client.detach();
-
-      // Keep only .booklive.jp cookies
-      const blCookies = cookies.filter(
-        (c: any) => (c.domain === "booklive.jp" || c.domain.endsWith(".booklive.jp")),
-      );
-
-      if (blCookies.length === 0) {
-        throw new Error("No BookLive cookies captured after login");
-      }
-
-      this.session = {
-        cookies: blCookies.map((c: any) => ({
-          name: c.name,
-          value: c.value,
-          domain: c.domain,
-          path: c.path,
-          expires: c.expires,
-        })),
-      };
-
-      log.info(`Login successful (${blCookies.length} cookies captured)`);
+      log.info("Login successful");
       return true;
     } catch (error: any) {
       log.error(submittedCode ? "Login failed after submitting the email code" : `Login failed: ${error.message}`);
@@ -229,7 +204,7 @@ export class BookLiveAuth implements AuthProvider {
 
     log.info("Validating session...");
 
-    const valid = await validateBookLiveCookies(this.session.cookies);
+    const valid = await validateBookLiveCookies(this.session);
     log.info(valid ? "Session authenticated by BookLive" : "BookLive rejected session");
     return valid;
   }
@@ -246,7 +221,7 @@ export class BookLiveAuth implements AuthProvider {
         this.session = null;
         return false;
       }
-      this.session = { cookies };
+      this.session = new BookLiveSession(cookies, cookiePath);
       log.info(`Session loaded: ${cookies.length} cookies`);
       return true;
     } catch (error: any) {
@@ -254,7 +229,7 @@ export class BookLiveAuth implements AuthProvider {
       if (error.code === "ENOENT") {
         log.info("No saved session found");
       } else {
-        log.error(`Failed to load session: ${error.message}`);
+        log.error({ code: error.code ?? error.name }, "Failed to load BookLive session");
       }
       return false;
     }
@@ -267,11 +242,8 @@ export class BookLiveAuth implements AuthProvider {
     }
 
     try {
-      await fs.writeFile(
-        cookiePath,
-        JSON.stringify(this.session.cookies, null, 2),
-        "utf-8"
-      );
+      saveCookies(cookiePath, this.session.cookies);
+      this.session = new BookLiveSession(this.session.cookies, cookiePath);
       log.info(`Session saved: ${cookiePath}`);
     } catch (error: any) {
       log.error(`Failed to save session: ${error.message}`);

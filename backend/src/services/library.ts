@@ -1,3 +1,4 @@
+import { BookLiveAuth } from "../plugins/booklive/auth.js";
 import { db, schema } from "../db/index.js";
 import { eq, and } from "drizzle-orm";
 import { registry } from "../plugins/registry.js";
@@ -61,14 +62,15 @@ export async function resolveSessionWithRelogin(
 
   if (!account) return null;
 
+  const auth = pluginId === "booklive" ? new BookLiveAuth() : plugin.auth;
   // Try existing session
   let sessionValid = false;
   if (account.cookiePath) {
-    const loaded = await plugin.auth.loadSession(account.cookiePath);
-    if (loaded) sessionValid = await plugin.auth.validateSession();
+    const loaded = await auth.loadSession(account.cookiePath);
+    if (loaded) sessionValid = await auth.validateSession();
   }
 
-  if (sessionValid) return plugin.auth.getSession();
+  if (sessionValid) return auth.getSession();
 
   // Auto re-login if plugin supports credentials
   return forceRelogin(plugin, account);

@@ -1,3 +1,4 @@
+import { BookLiveAuth } from "../plugins/booklive/auth.js";
 import { db, schema } from "../db/index.js";
 import { eq } from "drizzle-orm";
 import { jobQueue, type QueuedJob } from "./queue.js";
@@ -56,33 +57,54 @@ export class Worker {
 
     log.info(`Cancelling running job #${jobId}`);
     entry.abortController.abort();
-    // Cleanup and DB update happen in processJob's finally/catch block
+    // The worker handles cleanup and the DB update when the job stops.
     return true;
   }
 
-  private async poll(): Promise<void> {
+  private poll(): void {
     if (!this.running) return;
 
-    // Check concurrency limit
-    const concurrency = getSettingValue<number>("download.concurrency") ?? 1;
-    const hasRunning = await jobQueue.hasRunningJobs();
-    if (hasRunning && concurrency <= 1) return;
+    try {
+      this.dispatchReadyJobs();
+    } catch (error) {
+      log.error({ err: error }, "Queue poll failed, will retry on the next interval");
+    }
+  }
 
-    const job = await jobQueue.dequeue();
-    if (!job) {
-      // Queue is empty — send summary notification for discord-sourced jobs
-      if (this.discordCompleted.length + this.discordFailed.length > 0) {
-        const completed = [...this.discordCompleted];
-        const failed = [...this.discordFailed];
-        this.discordCompleted = [];
-        this.discordFailed = [];
-        notifyQueueEmpty({ completed, failed }).catch((e) => log.warn(`Queue-empty notification failed: ${e}`));
-      }
-      return;
+  private dispatchReadyJobs(): void {
+    const parallel = getSettingValue<boolean>("download.parallelProviders") !== false;
+    const limit = parallel ? (getSettingValue<number>("download.concurrency") ?? 0) : 1;
+    const jobs = jobQueue.dequeueReady(limit);
+    for (const job of jobs) {
+      log.info(`Processing job #${job.id} (plugin: ${job.pluginId})`);
+      void this.runJob(job).catch(error => log.error({ err: error }, `Failed to finalize job #${job.id}`));
     }
 
-    log.info(`Processing job #${job.id} (plugin: ${job.pluginId})`);
-    await this.processJob(job);
+    if (jobs.length || this.runningJobs.size || jobQueue.hasActiveJobs()) return;
+    if (this.discordCompleted.length + this.discordFailed.length > 0) {
+      const completed = this.discordCompleted;
+      const failed = this.discordFailed;
+      this.discordCompleted = [];
+      this.discordFailed = [];
+      notifyQueueEmpty({ completed, failed }).catch((e) => log.warn(`Queue-empty notification failed: ${e}`));
+    }
+  }
+
+  private async runJob(job: QueuedJob): Promise<void> {
+    try {
+      await this.processJob(job);
+    } catch (error) {
+      // Preparation (metadata, output paths, authentication) can fail before download starts.
+      if (this.runningJobs.get(job.id)?.abortController.signal.aborted) {
+        await jobQueue.cancel(job.id);
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      log.error(`Job #${job.id} failed: ${message}`);
+      await jobQueue.fail(job.id, message, job.volumeId);
+    } finally {
+      this.runningJobs.delete(job.id);
+    }
   }
 
   private async processJob(queuedJob: QueuedJob): Promise<void> {
@@ -131,6 +153,16 @@ export class Worker {
       tags: displayGenres,
     });
 
+    // A path template need not include the provider. Reserve before the first await.
+    for (const active of this.runningJobs.values()) {
+      if (active.outputDir === outputDir || active.zipPath === volumeData.filePath) {
+        jobQueue.defer(queuedJob.id);
+        return;
+      }
+    }
+    const abortController = new AbortController();
+    this.runningJobs.set(queuedJob.id, { abortController, outputDir, zipPath });
+
     // Remove old download if path has changed (e.g. template was updated)
     if (volumeData.filePath && volumeData.filePath !== zipPath) {
       await removeOldDownload(volumeData.filePath);
@@ -155,19 +187,20 @@ export class Worker {
         .get();
 
       if (account) {
+        const auth = queuedJob.pluginId === "booklive" ? new BookLiveAuth() : plugin.auth;
         // Try loading existing session
         let sessionValid = false;
         if (account.cookiePath) {
-          const loaded = await plugin.auth.loadSession(account.cookiePath);
+          const loaded = await auth.loadSession(account.cookiePath);
           if (loaded) {
-            sessionValid = await plugin.auth.validateSession();
+            sessionValid = await auth.validateSession();
           }
         }
 
         const canAutoRelogin = plugin.manifest?.loginMethods?.includes("credentials") ?? false;
 
         if (sessionValid) {
-          session = plugin.auth.getSession();
+          session = auth.getSession();
         } else if (canAutoRelogin) {
           // Re-login only if plugin supports credentials-based login
           log.info(`Session invalid for account #${account.id}, re-logging in...`);
@@ -175,7 +208,7 @@ export class Worker {
             throw new Error("認証情報が保存されていません。アカウント設定からログインしてください");
           }
           const credentials = JSON.parse(account.credentials);
-          const success = await plugin.auth.login(credentials);
+          const success = await auth.login(credentials);
           if (!success) {
             throw new Error("ログインに失敗しました。認証情報を確認してください");
           }
@@ -183,18 +216,20 @@ export class Worker {
             const fs = await import("fs/promises");
             const path = await import("path");
             await fs.mkdir(path.dirname(account.cookiePath), { recursive: true });
-            await plugin.auth.saveSession(account.cookiePath);
+            await auth.saveSession(account.cookiePath);
             log.info(`Re-login successful for account #${account.id}`);
           }
-          session = plugin.auth.getSession();
+          session = auth.getSession();
         } else {
           throw new Error("セッションが無効です。アカウント設定からログインしてください");
         }
       }
     }
 
-    const abortController = new AbortController();
-    this.runningJobs.set(queuedJob.id, { abortController, outputDir, zipPath });
+    if (abortController.signal.aborted) {
+      await jobQueue.cancel(queuedJob.id);
+      return;
+    }
 
     try {
       if (queuedJob.pluginId === "booklive" && volumeData.availabilityReason === "free") {
@@ -241,11 +276,9 @@ export class Worker {
       log.info(`Job #${queuedJob.id} zipping to ${zipPath}`);
       await zipAndCleanup(outputDir, zipPath);
 
-      // Generator completed
-      await jobQueue.complete(queuedJob.id, queuedJob.volumeId);
-
-      // Update volume file info (point to zip file)
+      // Keep the provider busy until the ZIP is ready and its size is known.
       const stat = await fs.stat(zipPath).catch(() => null);
+      await jobQueue.complete(queuedJob.id, queuedJob.volumeId);
       db.update(schema.volumes)
         .set({
           filePath: zipPath,
@@ -312,8 +345,6 @@ export class Worker {
           }).catch((e) => log.warn(`Download-error notification failed: ${e}`));
         }
       }
-    } finally {
-      this.runningJobs.delete(queuedJob.id);
     }
   }
 

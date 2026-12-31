@@ -53,6 +53,9 @@ importers:
       sharp:
         specifier: ^0.33.2
         version: 0.33.5
+      undici:
+        specifier: 7.24.4
+        version: 7.24.4
       zod:
         specifier: ^3.25.23
         version: 3.25.76

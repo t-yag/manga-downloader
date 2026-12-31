@@ -26,6 +26,11 @@ async function getSessionStatus(
       return { hasCookies: false, cookieCount: 0, expiresAt: null };
     }
 
+    // BookLive rotates a session cookie without a fixed login expiry.
+    if (pluginId === "booklive") {
+      return { hasCookies: true, cookieCount: cookies.length, expiresAt: null };
+    }
+
     // Find the earliest expiry among auth-relevant cookies for this plugin
     const authNames = registry.get(pluginId)?.manifest.authCookieNames ?? [];
     const authCookies = authNames.length > 0
@@ -382,10 +387,11 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     }
 
     try {
+      const auth = account.pluginId === "booklive" ? new BookLiveAuth() : plugin.auth;
       if (account.cookiePath) {
-        await plugin.auth.loadSession(account.cookiePath);
+        await auth.loadSession(account.cookiePath);
       }
-      const valid = await plugin.auth.validateSession();
+      const valid = await auth.validateSession();
       return { valid };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

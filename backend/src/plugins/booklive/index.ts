@@ -1,4 +1,4 @@
-import { validateBookLiveCookies } from "./session.js";
+import { acceptCookies, cookieHeader, mergeCookies, validateBookLiveCookies } from "./session.js";
 import type {
   Plugin,
   Downloader,
@@ -85,13 +85,9 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
     volumes: VolumeQuery[],
     session: SessionData | null
   ): Promise<VolumeAvailability[]> {
-    if (!session || !(await validateBookLiveCookies(session.cookies))) {
+    if (!session || !(await validateBookLiveCookies(session))) {
       throw new Error("BookLiveの認証が無効です。Cookie一式を再インポートしてください");
     }
-
-    const cookieString = session?.cookies
-      ?.map((c) => `${c.name}=${c.value}`)
-      .join("; ") ?? "";
 
     log.info(`Checking ${volumes.length} volume(s) for titleId=${titleId}`);
 
@@ -99,13 +95,14 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
     const response = await fetch(url, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        Cookie: cookieString,
+        Cookie: cookieHeader(session.cookies, new URL(url).pathname),
       },
       signal: AbortSignal.timeout(30000),
     });
 
     const loginRequired = "BookLive に再ログインし、設定で Cookie を更新してから同期してください";
     if ([401, 403].includes(response.status) || (response.url && new URL(response.url).pathname.startsWith("/login"))) {
+      log.warn({ status: response.status }, "BookLive product page rejected session");
       throw new Error(loginRequired);
     }
     if (!response.ok) {
@@ -119,8 +116,11 @@ class BookLiveAvailabilityChecker implements AvailabilityChecker {
     const loginState = $("script:not([src])").map((_, script) =>
       $(script).text().match(/^\s*(?:var|let|const)\s+isLogin\s*=\s*(true|false)\s*;/m)?.[1]
     ).get()[0];
+    if (loginState !== "true") log.warn({ guest: loginState === "false" }, "BookLive product login check failed");
     if (loginState === "false") throw new Error(loginRequired);
     if (loginState !== "true") throw new Error("BookLive のログイン状態を確認できませんでした。購入状態の同期を中止しました");
+
+    acceptCookies(session, response, new URL(response.url || url).pathname);
 
     // Build a map of volume number → status
     const statusMap = new Map<number, {
@@ -252,7 +252,15 @@ class BookLiveDownloader implements Downloader {
 
     try {
       await engine.init(job.readerUrl, job.outputDir, session?.cookies || null);
-      return yield* engine.download(job);
+      const result = yield* engine.download(job);
+      if (session) {
+        try {
+          mergeCookies(session, await engine.getCookies());
+        } catch {
+          log.warn("Could not save BookLive reader cookies after download");
+        }
+      }
+      return result;
     } finally {
       await engine.close();
     }
@@ -267,7 +275,7 @@ export function createBookLivePlugin(): Plugin {
       version: "1.0.0",
       contentType: "series",
       loginMethods: ["credentials", "browser", "cookie_import"],
-      authCookieNames: ["PHPSESSID", "BL_MEM", "BL_TK"],
+      authCookieNames: ["PHPSESSID", "BL_MEM", "BL_TK", "BL_ATL"],
       authUrl: "https://booklive.jp/login",
       authDomain: ".booklive.jp",
       supportedFeatures: {

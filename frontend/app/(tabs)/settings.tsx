@@ -25,6 +25,7 @@ import {
   submitLoginEmailCode,
   deleteAccount,
   clearAccountSession,
+  validateAccountSession,
   importCookies,
   getPlugins,
   getCapabilities,
@@ -52,7 +53,7 @@ const LOGIN_METHOD_INFO: Record<LoginMethod, {
     label: "メール/パスワード",
     short: "メール/PW",
     how: "認証情報をサーバーに保存し、Puppeteerで自動ログイン",
-    onExpiry: "サーバーが自動で再ログイン（手動操作不要）",
+    onExpiry: "BookLiveの同期時は設定から再ログインしてください。ほかのサービスは自動で再ログインします",
     auto: true,
   },
   browser: {
@@ -76,6 +77,39 @@ const LOGIN_METHOD_INFO: Record<LoginMethod, {
 const ALL_LOGIN_METHODS = Object.keys(LOGIN_METHOD_INFO) as LoginMethod[];
 const DEFAULT_PAGE_FILENAME_TEMPLATE = "{page:3}";
 
+function BookLiveStatus({ accountId }: { accountId: number }) {
+  const { data, isFetching, isError, refetch, dataUpdatedAt } = useQuery({
+    queryKey: ["accounts", accountId, "booklive-status"],
+    queryFn: () => validateAccountSession(accountId),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const unknown = isFetching || isError || !data || !!data.error;
+  const label = isFetching ? "確認中…" : unknown ? "確認できません"
+    : data.valid ? "ログイン済み" : "要ログイン";
+  return (
+    <TouchableOpacity
+      style={[styles.cookieStatusBadge, unknown ? styles.sessionInactive
+        : data.valid ? styles.sessionActive : styles.sessionExpired]}
+      onPress={() => refetch()}
+      disabled={isFetching}
+      accessibilityRole="button"
+      accessibilityLabel={`BookLive ${label}。ログイン状態を再確認`}
+    >
+      <Text style={unknown ? styles.sessionTextInactive
+        : data.valid ? styles.sessionTextActive : styles.sessionTextExpired}>
+        {label}
+      </Text>
+      {!unknown && (
+        <Text style={styles.cookieStatusLabel}>
+          {new Date(dataUpdatedAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} 確認
+        </Text>
+      )}
+      <Ionicons name="refresh" size={14} color={colors.textMuted} />
+    </TouchableOpacity>
+  );
+}
+
 export default function SettingsScreen() {
   const queryClient = useQueryClient();
   const [apiUrl, setApiUrl] = useState(getBaseUrl());
@@ -95,6 +129,7 @@ export default function SettingsScreen() {
 
   const [basePath, setBasePath] = useState("");
   const [pathTemplate, setPathTemplate] = useState("");
+  const [parallelProviders, setParallelProviders] = useState(true);
   const [removeKindleAuthorRoles, setRemoveKindleAuthorRoles] = useState(false);
   const [removeKindleAuthorSpaces, setRemoveKindleAuthorSpaces] = useState(false);
   const [removeKindleBlackBars, setRemoveKindleBlackBars] = useState(true);
@@ -113,6 +148,8 @@ export default function SettingsScreen() {
     queryFn: getSettings,
     enabled: connected === true,
   });
+  const savedParallelProviders = settings?.["download.parallelProviders"] !== false &&
+    settings?.["download.concurrency"] !== 1;
   const savedPageFilenameTemplate = (settings?.["download.pageFilenameTemplate"] as string) ?? DEFAULT_PAGE_FILENAME_TEMPLATE;
 
   useEffect(() => {
@@ -120,6 +157,7 @@ export default function SettingsScreen() {
       setBasePath((settings["download.basePath"] as string) ?? "./data/downloads");
       setPathTemplate((settings["download.pathTemplate"] as string) ?? "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]");
       setPageFilenameTemplate(savedPageFilenameTemplate);
+      setParallelProviders(savedParallelProviders);
       setRemoveKindleAuthorRoles(settings["download.removeKindleAuthorRoles"] === true);
       setRemoveKindleAuthorSpaces(settings["download.removeKindleAuthorSpaces"] === true);
       setRemoveKindleBlackBars(settings["download.removeKindleBlackBars"] !== false);
@@ -127,7 +165,7 @@ export default function SettingsScreen() {
       setDiscordChannelId((settings["discord.channelId"] as string) ?? "");
       setDiscordBotEnabled((settings["discord.botEnabled"] as boolean) ?? false);
     }
-  }, [settings, savedPageFilenameTemplate]);
+  }, [settings, savedPageFilenameTemplate, savedParallelProviders]);
 
   // Dirty detection for save buttons
   const downloadSettingsChanged =
@@ -135,6 +173,7 @@ export default function SettingsScreen() {
     settings != null &&
     (basePath !== ((settings["download.basePath"] as string) ?? "./data/downloads") ||
       pathTemplate !== ((settings["download.pathTemplate"] as string) ?? "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]") ||
+      parallelProviders !== savedParallelProviders ||
       removeKindleAuthorRoles !== (settings["download.removeKindleAuthorRoles"] === true) ||
       removeKindleAuthorSpaces !== (settings["download.removeKindleAuthorSpaces"] === true) ||
       removeKindleBlackBars !== (settings["download.removeKindleBlackBars"] !== false) ||
@@ -203,6 +242,10 @@ export default function SettingsScreen() {
     mutationFn: () =>
       updateSettings({
         "download.basePath": basePath,
+        ...(parallelProviders !== savedParallelProviders ? { "download.parallelProviders": parallelProviders } : {}),
+        // An explicit global cap of one also disables parallel downloads.
+        ...(parallelProviders && settings?.["download.concurrency"] === 1
+          ? { "download.concurrency": 0 } : {}),
         "download.pathTemplate": pathTemplate,
         "download.pageFilenameTemplate": pageFilenameTemplate,
         "download.removeKindleAuthorRoles": removeKindleAuthorRoles,
@@ -484,7 +527,20 @@ export default function SettingsScreen() {
         <Text style={styles.sectionLabel}>ダウンロード設定</Text>
       </View>
       <View style={styles.section}>
-        <Text style={[styles.fieldLabel, { marginTop: 0 }]}>ベースディレクトリ</Text>
+        <View style={styles.switchRow}>
+          <Text style={[styles.switchLabel, { flex: 1 }]}>異なるプロバイダで並列ダウンロード</Text>
+          <Switch
+            accessibilityLabel="異なるプロバイダで並列ダウンロード"
+            value={parallelProviders}
+            onValueChange={setParallelProviders}
+            trackColor={{ false: colors.bgElevated, true: colors.accent }}
+            thumbColor={colors.white}
+          />
+        </View>
+        <Text style={styles.templatePreview}>
+          オンにすると、KindleとBookLiveなどで各1件を同時にダウンロードします。オフにすると、実行中の処理が終わってから全体で1件ずつ進めます。
+        </Text>
+        <Text style={styles.fieldLabel}>ベースディレクトリ</Text>
         <TextInput
           style={styles.input}
           value={basePath}
@@ -859,32 +915,36 @@ export default function SettingsScreen() {
 
                       {/* Cookie status */}
                       <View style={styles.cookieStatusRow}>
-                        <View style={[
-                          styles.cookieStatusBadge,
-                          cookieStatus === "active" ? styles.sessionActive
-                            : cookieStatus === "expired" ? styles.sessionExpired
-                            : styles.sessionInactive,
-                        ]}>
-                          <View style={[styles.sessionDot, {
-                            backgroundColor: cookieStatus === "active" ? colors.success
-                              : cookieStatus === "expired" ? colors.warning
-                              : colors.textMuted,
-                          }]} />
-                          <Text style={styles.cookieStatusLabel}>Cookie</Text>
-                          <Text style={
-                            cookieStatus === "active" ? styles.sessionTextActive
-                              : cookieStatus === "expired" ? styles.sessionTextExpired
-                              : styles.sessionTextInactive
-                          }>
-                            {cookieStatus === "active"
-                              ? s?.expiresAt
-                                ? `有効 (~${new Date(s.expiresAt).toLocaleDateString("ja-JP")})`
-                                : "有効"
-                              : cookieStatus === "expired"
-                              ? "期限切れ"
-                              : "未取得"}
-                          </Text>
-                        </View>
+                        {p.id === "booklive" && pluginAccount && hasCookies ? (
+                          <BookLiveStatus accountId={pluginAccount.id} />
+                        ) : (
+                          <View style={[
+                            styles.cookieStatusBadge,
+                            cookieStatus === "active" ? styles.sessionActive
+                              : cookieStatus === "expired" ? styles.sessionExpired
+                              : styles.sessionInactive,
+                          ]}>
+                            <View style={[styles.sessionDot, {
+                              backgroundColor: cookieStatus === "active" ? colors.success
+                                : cookieStatus === "expired" ? colors.warning
+                                : colors.textMuted,
+                            }]} />
+                            <Text style={styles.cookieStatusLabel}>Cookie</Text>
+                            <Text style={
+                              cookieStatus === "active" ? styles.sessionTextActive
+                                : cookieStatus === "expired" ? styles.sessionTextExpired
+                                : styles.sessionTextInactive
+                            }>
+                              {cookieStatus === "active"
+                                ? s?.expiresAt
+                                  ? `有効 (~${new Date(s.expiresAt).toLocaleDateString("ja-JP")})`
+                                  : "有効"
+                                : cookieStatus === "expired"
+                                ? "期限切れ"
+                                : "未取得"}
+                            </Text>
+                          </View>
+                        )}
                         {hasCookies && (
                           <TouchableOpacity
                             style={styles.cookieClearBtn}

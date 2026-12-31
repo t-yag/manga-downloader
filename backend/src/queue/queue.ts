@@ -1,5 +1,5 @@
 import { db, schema } from "../db/index.js";
-import { eq, and, asc, sql, type InferSelectModel } from "drizzle-orm";
+import { eq, asc, sql, type InferSelectModel } from "drizzle-orm";
 
 type VolumeStatus = NonNullable<InferSelectModel<typeof schema.volumes>["status"]>;
 
@@ -69,37 +69,35 @@ export class JobQueue {
     return result.id;
   }
 
-  /**
-   * Pick the next pending job (highest priority first, then oldest first).
-   */
-  async dequeue(): Promise<QueuedJob | null> {
-    const job = db
-      .select()
-      .from(schema.jobs)
-      .where(eq(schema.jobs.status, "pending"))
-      .orderBy(asc(schema.jobs.priority), asc(schema.jobs.createdAt))
-      .limit(1)
-      .get();
+  /** Claim at most one job per idle provider in a single SQLite transaction. */
+  dequeueReady(limit: number): QueuedJob[] {
+    return db.transaction(tx => {
+      const running = tx.select({ pluginId: schema.jobs.pluginId }).from(schema.jobs)
+        .where(eq(schema.jobs.status, "running")).all();
+      const busy = new Set(running.map(job => job.pluginId));
+      const slots = limit > 0 ? limit - running.length : Infinity;
+      if (slots <= 0) return [];
 
-    if (!job) return null;
-
-    // Mark as running
-    db.update(schema.jobs)
-      .set({
-        status: "running",
-        startedAt: new Date().toISOString(),
-      })
-      .where(eq(schema.jobs.id, job.id))
-      .run();
-
-    if (job.volumeId) {
-      db.update(schema.volumes)
-        .set({ status: "downloading" })
-        .where(eq(schema.volumes.id, job.volumeId))
-        .run();
-    }
-
-    return job as QueuedJob;
+      const pending = tx.select().from(schema.jobs)
+        .where(eq(schema.jobs.status, "pending"))
+        .orderBy(asc(schema.jobs.priority), asc(schema.jobs.createdAt), asc(schema.jobs.id))
+        .all();
+      const ready: QueuedJob[] = [];
+      for (const job of pending) {
+        if (busy.has(job.pluginId)) continue;
+        busy.add(job.pluginId);
+        tx.update(schema.jobs)
+          .set({ status: "running", startedAt: new Date().toISOString() })
+          .where(eq(schema.jobs.id, job.id)).run();
+        if (job.volumeId) {
+          tx.update(schema.volumes).set({ status: "downloading" })
+            .where(eq(schema.volumes.id, job.volumeId)).run();
+        }
+        ready.push({ ...job, status: "running" } as QueuedJob);
+        if (ready.length >= slots) break;
+      }
+      return ready;
+    });
   }
 
   /**
@@ -228,6 +226,15 @@ export class JobQueue {
    * Retry a failed job: reset to pending and increment retryCount.
    */
   async retry(jobId: number): Promise<void> {
+    this.requeue(jobId, true);
+  }
+
+  /** A destination conflict is a wait, not a failed attempt. */
+  defer(jobId: number): void {
+    this.requeue(jobId, false);
+  }
+
+  private requeue(jobId: number, countRetry: boolean): void {
     db.update(schema.jobs)
       .set({
         status: "pending",
@@ -236,7 +243,7 @@ export class JobQueue {
         message: null,
         startedAt: null,
         finishedAt: null,
-        retryCount: sql`${schema.jobs.retryCount} + 1`,
+        retryCount: countRetry ? sql`${schema.jobs.retryCount} + 1` : undefined,
       })
       .where(eq(schema.jobs.id, jobId))
       .run();
@@ -256,13 +263,13 @@ export class JobQueue {
   }
 
   /**
-   * Check if there are any running jobs.
+   * Only notify once all providers have drained.
    */
-  async hasRunningJobs(): Promise<boolean> {
+  hasActiveJobs(): boolean {
     const job = db
       .select({ id: schema.jobs.id })
       .from(schema.jobs)
-      .where(eq(schema.jobs.status, "running"))
+      .where(sql`${schema.jobs.status} IN ('pending', 'running')`)
       .limit(1)
       .get();
 
