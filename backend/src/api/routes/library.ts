@@ -46,6 +46,10 @@ export async function libraryRoutes(app: FastifyInstance): Promise<void> {
       if (plugin?.metadata) {
         const session = await resolvePluginSession(parsed.pluginId);
         titleInfo = await plugin.metadata.getTitleInfo(parsed.titleId, session);
+        // Match the canonical volume ID used by registerTitle for DMM /latest/ links.
+        if (parsed.pluginId === "dmmbooks" && titleInfo.titleId) {
+          parsed.titleId = titleInfo.titleId;
+        }
       }
 
       return {

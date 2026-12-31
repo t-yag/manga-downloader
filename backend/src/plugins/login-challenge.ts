@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-export const BOOKLIVE_CODE_TIMEOUT_MS = 10 * 60 * 1000;
+export const LOGIN_CODE_TIMEOUT_MS = 10 * 60 * 1000;
 
-/** Holds one browser login open while the user reads the email. */
-export class BookLiveEmailChallenge {
+/** Holds one browser login open while the user enters a verification code. */
+export class LoginChallenge {
   readonly id = randomUUID();
   private resolveRequest!: () => void;
   readonly requested = new Promise<void>((resolve) => { this.resolveRequest = resolve; });
@@ -14,7 +14,7 @@ export class BookLiveEmailChallenge {
     try {
       return await new Promise<string | null>((resolve) => {
         this.sendCode = resolve;
-        timeout = setTimeout(() => this.respond(null), BOOKLIVE_CODE_TIMEOUT_MS);
+        timeout = setTimeout(() => this.respond(null), LOGIN_CODE_TIMEOUT_MS);
         timeout.unref();
         this.resolveRequest();
       });

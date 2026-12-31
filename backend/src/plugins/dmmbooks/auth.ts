@@ -9,6 +9,7 @@
  *   GET /ajax/bff/users/auth/ → { is_login: boolean }
  */
 
+import type { Page } from "puppeteer";
 import fs from "fs/promises";
 import { logger } from "../../logger.js";
 import { launchBrowser } from "../browser.js";
@@ -28,6 +29,43 @@ const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 /** Timeout for manual login (5 minutes) */
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 
+// Recheck the destination after the user returns and immediately before submission.
+async function findOtpForm(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    if (location.origin !== "https://accounts.dmm.com") return 0;
+    for (const el of document.querySelectorAll("[data-dmm-digit], [data-dmm-confirm]")) {
+      el.removeAttribute("data-dmm-digit");
+      el.removeAttribute("data-dmm-confirm");
+    }
+    for (const form of document.forms) {
+      if (new URL(form.action, location.href).origin !== location.origin) continue;
+      const fields = [...form.querySelectorAll("input")].filter(input =>
+        !input.disabled && !input.readOnly && input.getClientRects().length &&
+        ["text", "number", "tel", "password"].includes(input.type));
+      if (fields.some(input => input.name === "password" || input.name === "login_id")) continue;
+      const named = fields.find(input => input.autocomplete === "one-time-code" ||
+        /otp|one.?time|(?:auth|security|verification|mfa).*code/i.test(input.name + " " + input.id));
+      if (!named && !/ワンタイムパスワード|認証コード|確認コード|セキュリティコード/.test(document.body.innerText)) continue;
+      const digits = fields.length === 6 && fields.every(input => input.maxLength === 1)
+        ? fields : named ? [named] : fields;
+      if (digits.length !== 1 && digits.length !== 6) continue;
+      const buttons = [...form.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+        'button, input[type="submit"], input[type="button"]',
+      )].filter(button => button.getClientRects().length &&
+        !/再送|戻る|キャンセル/.test(button.textContent || button.value) &&
+        (!button.hasAttribute("formaction") || new URL(button.formAction).origin === location.origin));
+      const submit = buttons.find(button =>
+        /^(認証|確認|送信|ログイン|次へ|続ける|確定)(する)?$/.test((button.textContent || button.value).trim()))
+        ?? buttons.find(button => button.type === "submit");
+      if (!submit) continue;
+      digits.forEach((input, index) => input.dataset.dmmDigit = String(index));
+      submit.dataset.dmmConfirm = "";
+      return digits.length;
+    }
+    return 0;
+  });
+}
+
 export class DmmBooksAuth implements AuthProvider {
   private session: SessionData | null = null;
 
@@ -38,7 +76,10 @@ export class DmmBooksAuth implements AuthProvider {
     ];
   }
 
-  async login(credentials: Record<string, string>): Promise<boolean> {
+  async login(
+    credentials: Record<string, string>,
+    requestCode?: () => Promise<string | null>,
+  ): Promise<boolean> {
     const { email, password } = credentials;
     const hasCredentials = email && password;
 
@@ -70,16 +111,10 @@ export class DmmBooksAuth implements AuthProvider {
         if (!submitButton) {
           throw new Error("Login submit button not found");
         }
-        await submitButton.click();
-
-        try {
-          await page.waitForNavigation({
-            waitUntil: "networkidle2",
-            timeout: 15000,
-          });
-        } catch {
-          // Navigation timeout can be ignored
-        }
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "networkidle2", timeout: 15000 }).catch(() => null),
+          submitButton.click(),
+        ]);
       }
 
       // Wait for login_session_id cookie (manual login or after auto-fill)
@@ -90,12 +125,32 @@ export class DmmBooksAuth implements AuthProvider {
         const { cookies } = await cdpClient.send("Network.getAllCookies");
         return cookies.some(
           (c: any) =>
-            c.name === "login_session_id" && c.domain.includes("dmm.com"),
+            c.name === "login_session_id" && (c.domain === "dmm.com" || c.domain.endsWith(".dmm.com")),
         );
       };
 
-      const deadline = Date.now() + LOGIN_TIMEOUT_MS;
+      let deadline = Date.now() + LOGIN_TIMEOUT_MS;
+      let submitted = false;
       while (Date.now() < deadline) {
+        if (hasCredentials && await findOtpForm(page).catch(() => 0)) {
+          if (submitted || !requestCode) return false;
+          const code = await requestCode();
+          if (!code || !/^\d{6}$/.test(code)) return false;
+          const count = await findOtpForm(page);
+          if (!count) return false;
+          for (let i = 0; i < count; i++) {
+            const selector = `[data-dmm-digit="${i}"]`;
+            await page.type(selector, count === 1 ? code : code[i], { delay: 40 });
+          }
+          if (await findOtpForm(page) !== count) return false;
+          submitted = true;
+          await Promise.all([
+            page.waitForNavigation({ waitUntil: "networkidle2", timeout: 15000 }).catch(() => null),
+            page.click("[data-dmm-confirm]"),
+          ]);
+          deadline = Date.now() + 15000;
+          continue;
+        }
         if (await hasAuthCookies()) break;
         await new Promise((r) => setTimeout(r, 2000));
       }
@@ -107,7 +162,7 @@ export class DmmBooksAuth implements AuthProvider {
         throw new Error("Login timed out: auth cookies not detected");
       }
 
-      log.info(`Login detected via auth cookies, current URL: ${page.url()}`);
+      log.info("Login detected via auth cookies");
 
       // Navigate to book.dmm.com to capture all relevant cookies
       if (!page.url().includes("book.dmm.com")) {
@@ -130,7 +185,7 @@ export class DmmBooksAuth implements AuthProvider {
 
       // Keep only .dmm.com cookies
       const dmmCookies = cookies.filter(
-        (c: any) => c.domain.includes("dmm.com"),
+        (c: any) => (c.domain === "dmm.com" || c.domain.endsWith(".dmm.com")),
       );
 
       if (dmmCookies.length === 0) {
@@ -147,10 +202,14 @@ export class DmmBooksAuth implements AuthProvider {
         })),
       };
 
+      if (hasCredentials && !await this.validateSession()) {
+        this.session = null;
+        return false;
+      }
       log.info(`Login successful (${dmmCookies.length} cookies captured)`);
       return true;
-    } catch (error: any) {
-      log.error(`Login failed: ${error.message}`);
+    } catch {
+      log.error("DMM login failed");
       return false;
     } finally {
       await browser.close();

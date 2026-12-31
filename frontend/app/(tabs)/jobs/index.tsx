@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback } from "react";
 import {
   View,
   Text,
@@ -17,7 +17,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsFocused } from "expo-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getJobs, cancelJob, cancelAllJobs, type Job } from "../../../src/api/client";
+import { getJobWindow, type JobFilter, cancelJob, cancelAllJobs, type Job } from "../../../src/api/client";
 import { TAB_CONTENT_PADDING, SOURCE_COLORS, DEFAULT_SOURCE_COLOR, PLUGIN_LABELS } from "../../../src/constants";
 import { colors, radius } from "../../../src/theme";
 
@@ -34,8 +34,6 @@ function confirmAction(title: string, message: string, onConfirm: () => void) {
   }
 }
 
-type StatusFilter = "all" | "active" | "done" | "error";
-
 const STATUS_CONFIG: Record<
   string,
   { icon: keyof typeof Ionicons.glyphMap; color: string; label: string }
@@ -47,7 +45,7 @@ const STATUS_CONFIG: Record<
   cancelled: { icon: "close-circle", color: colors.neutral, label: "中止" },
 };
 
-const FILTERS: { key: StatusFilter; label: string }[] = [
+const FILTERS: { key: JobFilter; label: string }[] = [
   { key: "all", label: "すべて" },
   { key: "active", label: "実行中" },
   { key: "done", label: "完了" },
@@ -55,6 +53,20 @@ const FILTERS: { key: StatusFilter; label: string }[] = [
 ];
 
 const PAGE_SIZE = 30;
+
+function dmmStatus(job: Job): string | null {
+  if (job.pluginId !== "dmmbooks") return null;
+  if (job.status === "error" && job.error === "Viewer not initialized or no pages detected") {
+    return "ビューアーからページ情報を取得できず、ダウンロードを開始できませんでした。";
+  }
+  if (job.status === "pending" && job.retryCount > 0) return "再試行待ち";
+  if (job.status === "running" && job.progress === 0 && !job.message) {
+    return job.retryCount > 0
+      ? `ダウンロードの準備中（再試行 ${job.retryCount}回目）`
+      : "ダウンロードの準備中";
+  }
+  return null;
+}
 
 function formatTime(dateStr: string | null): string {
   if (!dateStr) return "";
@@ -78,48 +90,32 @@ export default function JobsScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const isFocused = useIsFocused();
-  const [filter, setFilter] = useState<StatusFilter>("all");
-  const [extraJobs, setExtraJobs] = useState<Job[]>([]);
-  const [hasMore, setHasMore] = useState(true);
-  const loadingMore = useRef(false);
-
-  const { data: firstPage = [], isLoading, refetch } = useQuery({
-    queryKey: ["jobs"],
-    queryFn: () => getJobs({ limit: PAGE_SIZE, offset: 0 }),
+  const [filter, setFilter] = useState<JobFilter>("all");
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  // Refresh every loaded row together so an older running job cannot stay frozen.
+  const { data, isLoading, isPlaceholderData, refetch } = useQuery({
+    queryKey: ["jobs", filter, limit],
+    queryFn: () => getJobWindow(filter, limit),
+    placeholderData: (previous, query) => query?.queryKey[1] === filter ? previous : undefined,
+    gcTime: 0,
     staleTime: 0,
     refetchInterval: isFocused ? 3000 : false,
   });
-
-  const allJobs = hasMore && extraJobs.length > 0
-    ? (() => {
-        const ids = new Set(firstPage.map((j) => j.id));
-        return [...firstPage, ...extraJobs.filter((j) => !ids.has(j.id))];
-      })()
-    : firstPage;
+  const { items: filteredJobs = [], activeCount = 0, pendingCount = 0 } = data ?? {};
 
   const [refreshing, setRefreshing] = useState(false);
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await refetch();
-    setRefreshing(false);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
   }, [refetch]);
 
-  const loadMore = useCallback(async () => {
-    if (!hasMore || loadingMore.current) return;
-    loadingMore.current = true;
-    try {
-      const more = await getJobs({ limit: PAGE_SIZE, offset: allJobs.length });
-      if (more.length < PAGE_SIZE) setHasMore(false);
-      if (more.length > 0) {
-        setExtraJobs((prev) => {
-          const ids = new Set(prev.map((j) => j.id));
-          return [...prev, ...more.filter((j) => !ids.has(j.id))];
-        });
-      }
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [hasMore, allJobs.length]);
+  const loadMore = () => {
+    if (data?.hasMore && !isPlaceholderData) setLimit(limit + PAGE_SIZE);
+  };
 
   const cancelMutation = useMutation({
     mutationFn: cancelJob,
@@ -141,22 +137,12 @@ export default function JobsScreen() {
     },
   });
 
-  const filteredJobs = allJobs.filter((j) => {
-    if (filter === "active") return j.status === "running" || j.status === "pending";
-    if (filter === "done") return j.status === "done";
-    if (filter === "error") return j.status === "error" || j.status === "cancelled";
-    return true;
-  });
-
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-
-  const pendingCount = allJobs.filter((j) => j.status === "pending").length;
-  const activeCount = allJobs.filter(
-    (j) => j.status === "running" || j.status === "pending"
-  ).length;
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const selectedJob = filteredJobs.find(job => job.id === selectedId);
 
   const renderJob = ({ item }: { item: Job }) => {
     const cfg = STATUS_CONFIG[item.status] ?? STATUS_CONFIG.pending;
+    const statusText = dmmStatus(item);
     const isRunning = item.status === "running";
     const progressPct = Math.round(item.progress * 100);
     const isPending = item.status === "pending";
@@ -167,7 +153,7 @@ export default function JobsScreen() {
       : item.pluginId;
 
     return (
-      <TouchableOpacity style={styles.row} activeOpacity={0.7} onPress={() => setSelectedJob(item)}>
+      <TouchableOpacity style={styles.row} activeOpacity={0.7} onPress={() => setSelectedId(item.id)}>
         <Ionicons name={cfg.icon} size={16} color={cfg.color} style={styles.rowIcon} />
         <View style={styles.rowBody}>
           <View style={styles.rowMain}>
@@ -181,6 +167,11 @@ export default function JobsScreen() {
             </View>
             <Text style={styles.rowTime}>{formatTime(item.createdAt)}</Text>
           </View>
+          {statusText && (
+            <Text style={[styles.statusText, item.status === "error" && { color: colors.errorLight }]}>
+              {statusText}
+            </Text>
+          )}
           {isRunning && progressPct > 0 && (
             <View style={styles.progressRow}>
               <View style={styles.progressBar}>
@@ -228,7 +219,13 @@ export default function JobsScreen() {
               styles.filterTab,
               filter === f.key && styles.filterTabActive,
             ]}
-            onPress={() => setFilter(f.key)}
+            onPress={() => {
+              if (filter !== f.key) {
+                setFilter(f.key);
+                setLimit(PAGE_SIZE);
+                setSelectedId(null);
+              }
+            }}
           >
             <Text
               style={[
@@ -271,6 +268,7 @@ export default function JobsScreen() {
         />
       ) : (
         <FlatList
+          key={filter}
           data={filteredJobs}
           keyExtractor={(item) => `job-${item.id}`}
           renderItem={renderJob}
@@ -286,7 +284,7 @@ export default function JobsScreen() {
             />
           }
           ListFooterComponent={
-            hasMore && allJobs.length > 0 ? (
+            isPlaceholderData ? (
               <ActivityIndicator size="small" color={colors.textMuted} style={{ marginVertical: 12 }} />
             ) : null
           }
@@ -313,12 +311,12 @@ export default function JobsScreen() {
 
       {/* Job detail modal */}
       <Modal
-        visible={selectedJob !== null}
+        visible={!!selectedJob}
         transparent
         animationType="fade"
-        onRequestClose={() => setSelectedJob(null)}
+        onRequestClose={() => setSelectedId(null)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setSelectedJob(null)}>
+        <Pressable style={styles.modalOverlay} onPress={() => setSelectedId(null)}>
           <Pressable style={styles.modalContent} onPress={(e) => e.stopPropagation()}>
             {selectedJob && (() => {
               const cfg = STATUS_CONFIG[selectedJob.status] ?? STATUS_CONFIG.pending;
@@ -357,11 +355,11 @@ export default function JobsScreen() {
                     {selectedJob.error && (
                       <View style={styles.modalErrorRow}>
                         <Text style={styles.modalLabel}>エラー</Text>
-                        <Text style={styles.modalErrorText}>{selectedJob.error}</Text>
+                        <Text style={styles.modalErrorText}>{dmmStatus(selectedJob) ?? selectedJob.error}</Text>
                       </View>
                     )}
                   </View>
-                  <TouchableOpacity style={styles.modalClose} onPress={() => setSelectedJob(null)}>
+                  <TouchableOpacity style={styles.modalClose} onPress={() => setSelectedId(null)}>
                     <Text style={styles.modalCloseText}>閉じる</Text>
                   </TouchableOpacity>
                 </>
@@ -473,6 +471,8 @@ const styles = StyleSheet.create({
     fontSize: 11,
     flexShrink: 0,
   },
+
+  statusText: { color: colors.textSecondary, fontSize: 12, marginTop: 4 },
 
   // Progress (inline)
   progressRow: {

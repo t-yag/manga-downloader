@@ -122,7 +122,8 @@ export default function SettingsScreen() {
   const [newAccPassword, setNewAccPassword] = useState("");
   const [cookieValues, setCookieValues] = useState<Record<string, string>>({});
   const [cookieExpires, setCookieExpires] = useState<Record<string, string>>({});
-  const [emailChallenge, setEmailChallenge] = useState<{ accountId: number; id: string } | null>(null);
+  const [emailChallenge, setEmailChallenge] = useState<{ accountId: number; id: string; pluginId: string } | null>(null);
+  const isDmmCode = emailChallenge?.pluginId === "dmmbooks";
   const [emailCode, setEmailCode] = useState("");
   const [showAuthInfo, setShowAuthInfo] = useState(false);
   const [editingCredentials, setEditingCredentials] = useState(false);
@@ -290,11 +291,11 @@ export default function SettingsScreen() {
     },
   });
 
-  const startCredentialLogin = async (accountId: number) => {
+  const startCredentialLogin = async ({ id: accountId, pluginId }: Pick<Account, "id" | "pluginId">) => {
     const result = await loginAccount(accountId);
     if (result.challengeId) {
       setEmailCode("");
-      setEmailChallenge({ accountId, id: result.challengeId });
+      setEmailChallenge({ accountId, id: result.challengeId, pluginId });
     } else if (result.success) {
       queryClient.invalidateQueries({ queryKey: ["accounts"] });
       toast.success("ログインしました。");
@@ -320,14 +321,14 @@ export default function SettingsScreen() {
         setExpandedPluginId(null);
         toast.success("アカウントを追加しました。ログイン中...");
         try {
-          await startCredentialLogin(account.id);
+          await startCredentialLogin(account);
         } catch (err: any) {
           toast.error("ログイン失敗", { description: err.message });
         }
       } else if (method === "browser") {
         toast.success("アカウントを追加しました。ブラウザでログインしてください...");
         try {
-          await loginAccount(account.id);
+          await loginAccount(account.id, "browser");
           toast.success("ログインしました。");
           setExpandedPluginId(null);
         } catch (err: any) {
@@ -1001,7 +1002,7 @@ export default function SettingsScreen() {
                                   </TouchableOpacity>
                                   <TouchableOpacity
                                     style={[styles.btn, { flex: 1 }]}
-                                    onPress={() => loginMutation.mutate(pluginAccount.id)}
+                                    onPress={() => loginMutation.mutate(pluginAccount)}
                                     disabled={loginMutation.isPending}
                                   >
                                     {loginMutation.isPending ? (
@@ -1222,6 +1223,7 @@ export default function SettingsScreen() {
       <View style={{ height: 40 }} />
 
       <Modal
+        key={emailChallenge?.id}
         visible={emailChallenge !== null}
         transparent
         animationType="fade"
@@ -1231,22 +1233,27 @@ export default function SettingsScreen() {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>BookLive の認証コード</Text>
+            <Text style={styles.modalTitle}>
+              {isDmmCode ? "DMMブックスの追加認証" : "BookLive の認証コード"}
+            </Text>
             <Text style={styles.cookieHint}>
-              登録メールアドレスに届いた認証コードを入力してください。
+              {isDmmCode
+                ? "DMMにログインするには、6桁のワンタイムパスワードを入力してください。"
+                : "登録メールアドレスに届いた認証コードを入力してください。"}
             </Text>
             <TextInput
               style={styles.input}
-              accessibilityLabel="メールの認証コード"
-              placeholder="認証コード"
+              accessibilityLabel={isDmmCode ? "6桁のワンタイムパスワード" : "メールの認証コード"}
+              keyboardType={isDmmCode ? "number-pad" : "default"}
+              placeholder={isDmmCode ? "ワンタイムパスワード（6桁）" : "認証コード"}
               placeholderTextColor={colors.textMuted}
               autoFocus
               autoCapitalize="none"
               autoCorrect={false}
-              maxLength={12}
+              maxLength={isDmmCode ? 6 : 12}
               value={emailCode}
               editable={!emailCodeMutation.isPending}
-              onChangeText={(value) => setEmailCode(value.replace(/[^A-Za-z0-9]/g, ""))}
+              onChangeText={(value) => setEmailCode(value.replace(isDmmCode ? /\D/g : /[^A-Za-z0-9]/g, ""))}
             />
             <View style={styles.loginFormButtons}>
               <TouchableOpacity
@@ -1258,13 +1265,13 @@ export default function SettingsScreen() {
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.btn, { flex: 1 }]}
-                disabled={emailCodeMutation.isPending || emailCode.length < 4}
+                disabled={emailCodeMutation.isPending || (isDmmCode ? emailCode.length !== 6 : emailCode.length < 4)}
                 onPress={() => emailCodeMutation.mutate(false)}
               >
                 {emailCodeMutation.isPending ? (
                   <ActivityIndicator color={colors.white} size="small" />
                 ) : (
-                  <Text style={styles.btnText}>認証する</Text>
+                  <Text style={styles.btnText}>{isDmmCode ? "DMMにログイン" : "認証する"}</Text>
                 )}
               </TouchableOpacity>
             </View>

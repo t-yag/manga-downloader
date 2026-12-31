@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { db, schema } from "../../db/index.js";
-import { eq, desc } from "drizzle-orm";
+import { and, eq, desc, getTableColumns, inArray, sql } from "drizzle-orm";
 import { jobQueue } from "../../queue/queue.js";
 import { worker } from "../../queue/worker.js";
 import { registry } from "../../plugins/registry.js";
@@ -9,53 +9,39 @@ import { resolvePluginSession } from "../../plugins/session.js";
 export async function jobRoutes(app: FastifyInstance): Promise<void> {
   // List jobs (enriched with title/volume info)
   app.get("/api/jobs", async (request, reply) => {
-    const { status, pluginId, limit = 50, offset = 0 } = request.query as Record<string, string>;
+    const { status, pluginId, filter, limit = 50, offset = 0 } = request.query as Record<string, string>;
+    const { jobs, volumes, library } = schema;
+    const active = inArray(jobs.status, ["pending", "running"]);
+    const conditions = [];
+    if (pluginId) conditions.push(eq(jobs.pluginId, pluginId));
+    if (status) conditions.push(sql`${jobs.status} = ${status}`);
+    if (filter === "active") conditions.push(active);
+    if (filter === "done") conditions.push(eq(jobs.status, "done"));
+    if (filter === "error") conditions.push(inArray(jobs.status, ["error", "cancelled"]));
 
-    const jobs = db
-      .select()
-      .from(schema.jobs)
-      .orderBy(desc(schema.jobs.createdAt))
-      .limit(Number(limit))
+    // Fetch the visible window in one query, including jobs with no linked volume.
+    const rows = db.select({
+      ...getTableColumns(jobs),
+      titleName: library.title,
+      volumeNum: volumes.volumeNum,
+      unit: volumes.unit,
+      libraryId: volumes.libraryId,
+    }).from(jobs)
+      .leftJoin(volumes, eq(volumes.id, jobs.volumeId))
+      .leftJoin(library, eq(library.id, volumes.libraryId))
+      .where(and(...conditions))
+      .orderBy(desc(jobs.createdAt), desc(jobs.id))
+      .limit(Number(limit) + (filter ? 1 : 0))
       .offset(Number(offset))
       .all();
 
-    // Filter in JS for simplicity (SQLite is fast enough for this scale)
-    const filtered = jobs.filter((j) => {
-      if (status && j.status !== status) return false;
-      if (pluginId && j.pluginId !== pluginId) return false;
-      return true;
-    });
-
-    // Enrich with title/volume info
-    return filtered.map((j) => {
-      let titleName: string | null = null;
-      let volumeNum: number | null = null;
-      let unit: string | null = null;
-      let libraryId: number | null = null;
-
-      if (j.volumeId) {
-        const vol = db
-          .select()
-          .from(schema.volumes)
-          .where(eq(schema.volumes.id, j.volumeId))
-          .get();
-        if (vol) {
-          volumeNum = vol.volumeNum;
-          unit = vol.unit ?? "vol";
-          libraryId = vol.libraryId;
-          if (vol.libraryId) {
-            const lib = db
-              .select({ title: schema.library.title })
-              .from(schema.library)
-              .where(eq(schema.library.id, vol.libraryId))
-              .get();
-            if (lib) titleName = lib.title;
-          }
-        }
-      }
-
-      return { ...j, titleName, volumeNum, unit, libraryId };
-    });
+    // Preserve the original array response for clients without a tab filter.
+    if (!filter) return rows;
+    const counts = db.select({
+      activeCount: sql<number>`count(*)`,
+      pendingCount: sql<number>`count(case when ${jobs.status} = 'pending' then 1 end)`,
+    }).from(jobs).where(active).get()!;
+    return { items: rows.slice(0, Number(limit)), hasMore: rows.length > Number(limit), ...counts };
   });
 
   // Get job detail

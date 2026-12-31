@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { logger } from "./logger.js";
 import { createApp } from "./api/index.js";
+import { jobQueue } from "./queue/queue.js";
 import { worker } from "./queue/worker.js";
 import { registry } from "./plugins/registry.js";
 import { initDatabase } from "./db/init.js";
@@ -40,6 +41,8 @@ async function main() {
   logger.info(`API server listening on ${HOST}:${PORT}`);
 
   // Start download worker
+  const interrupted = jobQueue.recoverInterrupted();
+  if (interrupted) logger.warn({ interrupted }, "Marked interrupted downloads as failed");
   worker.start();
 
   // Start Discord bot (if enabled via settings)

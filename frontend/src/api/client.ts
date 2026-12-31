@@ -225,6 +225,7 @@ export interface Job {
   status: string;
   priority: number;
   progress: number;
+  retryCount: number;
   message: string | null;
   error: string | null;
   startedAt: string | null;
@@ -243,6 +244,17 @@ export function getJobs(params?: { status?: string; limit?: number; offset?: num
   if (params?.offset != null) q.set("offset", String(params.offset));
   const qs = q.toString();
   return request<Job[]>(`/api/jobs${qs ? `?${qs}` : ""}`);
+}
+
+export type JobFilter = "all" | "active" | "done" | "error";
+
+export function getJobWindow(filter: JobFilter, limit: number) {
+  return request<{
+    items: Job[];
+    activeCount: number;
+    pendingCount: number;
+    hasMore: boolean;
+  }>(`/api/jobs?filter=${filter}&limit=${limit}`);
 }
 
 export function cancelJob(id: number) {
@@ -319,7 +331,7 @@ export function deleteAccount(id: number) {
 }
 
 export function loginAccount(id: number, loginMethod?: LoginMethod) {
-  return request<{ success: boolean; message: string; challengeId?: string }>(`/api/accounts/${id}/login`, {
+  return request<{ success: boolean; message: string; challengeId?: string; pluginId?: string }>(`/api/accounts/${id}/login`, {
     method: "POST",
     body: JSON.stringify(loginMethod ? { method: loginMethod } : {}),
   });
