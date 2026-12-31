@@ -210,3 +210,51 @@ test("parallel downloads default to on and can be switched off and back on mid-q
   finish.get(fourth)!();
   await setImmediate();
 });
+
+test("startup releases an interrupted provider without restarting completed or cancelled jobs", async () => {
+  const interrupted = await add("kindle", "interrupted");
+  const waiting = await add("kindle", "waiting");
+  const cancelled = await add("kindle", "cancelled");
+  await jobQueue.cancel(cancelled);
+  jobQueue.dequeueReady(1);
+  await jobQueue.updateProgress(interrupted, 0.93);
+  assert.equal(jobQueue.recoverInterrupted(), 1);
+  assert.equal(jobQueue.recoverInterrupted(), 0);
+  assert.equal(job(interrupted).status, "error");
+  assert.ok(job(interrupted).finishedAt);
+  assert.match(job(interrupted).error!, /中断/);
+  const volume = db.select().from(schema.volumes).all().find(v => v.id === job(interrupted).volumeId);
+  assert.equal(volume?.status, "error");
+  assert.equal(job(cancelled).status, "cancelled");
+  assert.deepEqual(jobQueue.dequeueReady(1).map(j => j.id), [waiting]);
+});
+
+test("queue filters before pagination and drops completed and cancelled rows beyond the first 30", async t => {
+  const { jobRoutes } = await import("../src/api/routes/jobs.js");
+  const app = Fastify();
+  await jobRoutes(app);
+  t.after(() => app.close());
+  const running = await add("kindle", "36");
+  const pending = await add("kindle", "37");
+  jobQueue.dequeueReady(1);
+  await jobQueue.updateProgress(running, 0.93);
+  for (let i = 0; i < 30; i++) await jobQueue.complete(await add("booklive", String(i)));
+  const list = async (filter: string, limit = 30) =>
+    (await app.inject(`/api/jobs?filter=${filter}&limit=${limit}`)).json();
+  const first = await list("all");
+  assert.equal(first.hasMore, true);
+  assert.equal(first.activeCount, 2);
+  assert.equal(first.pendingCount, 1);
+  assert.equal(first.items.length, 30);
+  assert.equal((await list("active")).items.length, 2);
+  await jobQueue.complete(running, job(running).volumeId);
+  await jobQueue.cancel(pending);
+  const refreshed = await list("all", 60);
+  assert.equal(refreshed.items.length, 32);
+  assert.equal(refreshed.hasMore, false);
+  assert.equal(refreshed.activeCount, 0);
+  assert.deepEqual((await list("active")).items, []);
+  assert.equal((await list("error")).items[0].id, pending);
+  assert.equal((await list("done", 60)).items.length, 31);
+  assert.ok(Array.isArray((await app.inject("/api/jobs")).json()));
+});

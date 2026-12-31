@@ -1,5 +1,5 @@
 import { db, schema } from "../db/index.js";
-import { eq, asc, sql, type InferSelectModel } from "drizzle-orm";
+import { and, eq, asc, sql, type InferSelectModel } from "drizzle-orm";
 
 type VolumeStatus = NonNullable<InferSelectModel<typeof schema.volumes>["status"]>;
 
@@ -67,6 +67,26 @@ export class JobQueue {
     }
 
     return result.id;
+  }
+
+  /** Run once at process startup, before the single worker can claim any jobs. */
+  recoverInterrupted(): number {
+    return db.transaction(tx => {
+      const interrupted = tx.update(schema.jobs).set({
+        status: "error",
+        error: "サーバーの停止によりダウンロードが中断されました。再度ダウンロードしてください。",
+        finishedAt: new Date().toISOString(),
+      }).where(eq(schema.jobs.status, "running"))
+        .returning({ volumeId: schema.jobs.volumeId }).all();
+      for (const { volumeId } of interrupted) {
+        if (volumeId == null) continue;
+        tx.update(schema.volumes).set({ status: "error" }).where(and(
+          eq(schema.volumes.id, volumeId),
+          eq(schema.volumes.status, "downloading"),
+        )).run();
+      }
+      return interrupted.length;
+    });
   }
 
   /** Claim at most one job per idle provider in a single SQLite transaction. */

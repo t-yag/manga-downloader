@@ -5,7 +5,8 @@ import { registry } from "../../plugins/registry.js";
 import fs from "fs/promises";
 import path from "path";
 import { BookLiveAuth } from "../../plugins/booklive/auth.js";
-import { BookLiveEmailChallenge } from "../../plugins/booklive/email-challenge.js";
+import { LoginChallenge } from "../../plugins/login-challenge.js";
+import { DmmBooksAuth } from "../../plugins/dmmbooks/auth.js";
 import { normalizeImportedCookies } from "../../plugins/import-cookies.js";
 
 /** Check if a cookie file exists and read basic session info */
@@ -54,8 +55,9 @@ async function getSessionStatus(
 type LoginResult = { success: true; message: string } | { status: number; error: string };
 
 export async function accountRoutes(app: FastifyInstance): Promise<void> {
-  const bookLiveLogins = new Map<number, {
-    challenge: BookLiveEmailChallenge;
+  const pendingLogins = new Map<number, {
+    challenge: LoginChallenge;
+    pluginId: string;
     completion: Promise<LoginResult>;
   }>();
   // List accounts (credentials are masked, includes session status)
@@ -183,27 +185,29 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(500).send({ error: "Account has no cookie path configured" });
     }
 
-    const auth = account.pluginId === "booklive" ? new BookLiveAuth() : plugin.auth;
-    const challenge = auth instanceof BookLiveAuth && method !== "browser"
-      ? new BookLiveEmailChallenge()
+    const auth = account.pluginId === "booklive" ? new BookLiveAuth()
+      : account.pluginId === "dmmbooks" ? new DmmBooksAuth() : plugin.auth;
+    const supportsCode = auth instanceof BookLiveAuth || auth instanceof DmmBooksAuth;
+    const challenge = supportsCode && method !== "browser"
+      ? new LoginChallenge()
       : undefined;
 
-    if (bookLiveLogins.has(account.id)) {
-      return reply.status(409).send({ error: "BookLive のログインが進行中です" });
+    if (pendingLogins.has(account.id)) {
+      return reply.status(409).send({ error: `${plugin.manifest.name} のログインが進行中です` });
     }
 
     const login = async (cookiePath: string): Promise<LoginResult> => {
       try {
         const credentials = method === "browser" ? {} : JSON.parse(account.credentials);
         if (challenge && (!credentials.email || !credentials.password)) {
-          return { status: 400, error: "BookLive のメールアドレスとパスワードを入力してください" };
+          return { status: 400, error: `${plugin.manifest.name} のメールアドレスとパスワードを入力してください` };
         }
-        const success = auth instanceof BookLiveAuth
+        const success = supportsCode
           ? await auth.login(credentials, challenge?.requestCode)
           : await auth.login(credentials);
         if (!success) {
           return { status: 401, error: challenge
-            ? "BookLive のログインを完了できませんでした。メールアドレス、パスワード、認証コードを確認してやり直してください"
+            ? `${plugin.manifest.name} のログインを完了できませんでした。メールアドレス、パスワード、認証コードを確認してやり直してください`
             : "Login failed" };
         }
 
@@ -227,8 +231,8 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
 
     const completion = login(account.cookiePath);
     if (challenge) {
-      bookLiveLogins.set(account.id, { challenge, completion });
-      void completion.finally(() => bookLiveLogins.delete(account.id));
+      pendingLogins.set(account.id, { challenge, completion, pluginId: account.pluginId });
+      void completion.finally(() => pendingLogins.delete(account.id));
 
       const result = await Promise.race([
         completion,
@@ -236,7 +240,12 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       ]);
       if ("status" in result) return reply.status(result.status).send({ error: result.error });
       if ("challengeId" in result) {
-        return { success: false, challengeId: result.challengeId, message: "メールの認証コードを入力してください" };
+        return {
+          success: false, challengeId: result.challengeId, pluginId: account.pluginId,
+          message: account.pluginId === "dmmbooks"
+            ? "6桁のワンタイムパスワードを入力してください"
+            : "メールの認証コードを入力してください",
+        };
       }
       return result;
     }
@@ -249,9 +258,13 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/accounts/:id/login/email-code", async (request, reply) => {
     const { id } = request.params as { id: string };
     const { challengeId, code } = (request.body as { challengeId?: string; code?: string | null }) ?? {};
-    const login = bookLiveLogins.get(Number(id));
-    if (code !== null && (typeof code !== "string" || !/^[A-Za-z0-9]{4,12}$/.test(code))) {
-      return reply.status(400).send({ error: "メールに記載された認証コードを入力してください" });
+    const login = pendingLogins.get(Number(id));
+    const isDmm = login?.pluginId === "dmmbooks";
+    const pattern = isDmm ? /^\d{6}$/ : /^[A-Za-z0-9]{4,12}$/;
+    if (code !== null && (typeof code !== "string" || !pattern.test(code))) {
+      return reply.status(400).send({ error: isDmm
+        ? "6桁のワンタイムパスワードを入力してください"
+        : "メールに記載された認証コードを入力してください" });
     }
     if (!login || login.challenge.id !== challengeId || !login.challenge.respond(code ?? null)) {
       return reply.status(409).send({ error: "認証コードの受付は終了しました。ログインをやり直してください" });

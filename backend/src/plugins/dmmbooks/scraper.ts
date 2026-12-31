@@ -99,15 +99,28 @@ export class DmmBooksScraper implements MetadataProvider {
     session?: SessionData | null,
   ): Promise<TitleInfo> {
     // titleId is "seriesId:contentId" — split it
-    const { seriesId, contentId } = parseTitleId(titleId);
+    const { seriesId, contentId: requestedId } = parseTitleId(titleId);
     // TODO: book.dmm.co.jp (adult) requires shopName="adult"
     const shopName = "general";
 
+    // "latest" is a product page alias, not a content ID accepted by product_volume.
+    let contentId = requestedId;
+    let allBooks: BffContentsBookItem[] | undefined;
+    if (requestedId === "latest") {
+      allBooks = await this.fetchAllVolumes(seriesId, shopName, session);
+      const latest = allBooks.find(book =>
+        book.product_path === `/product/${seriesId}/latest/` ||
+        book.product_url?.endsWith(`/product/${seriesId}/latest/`),
+      ) ?? allBooks.reduce<BffContentsBookItem | undefined>((best, book) =>
+        !best || book.volume_number > best.volume_number ? book : best, undefined);
+      if (!latest?.content_id) throw new Error("DMMブックスの最新巻を特定できませんでした");
+      contentId = latest.content_id;
+    }
     log.info(`Fetching title info: seriesId=${seriesId} contentId=${contentId}`);
 
     // 1. Get series metadata + author/publisher from product_volume
     const pv = await fetchJson<BffProductVolume>(
-      `${BFF_BASE}/product_volume/?series_id=${seriesId}&content_id=${contentId}&shop_name=${shopName}`,
+      `${BFF_BASE}/product_volume/?series_id=${seriesId}&content_id=${encodeURIComponent(contentId)}&shop_name=${shopName}&device_type=pc`,
       session,
     );
 
@@ -117,7 +130,7 @@ export class DmmBooksScraper implements MetadataProvider {
     const genres = pv.volumes.genre.map((g) => g.name);
 
     // 2. Get all volumes via contents_book (paginated, max 100 per page)
-    const allBooks = await this.fetchAllVolumes(seriesId, shopName, session);
+    allBooks ??= await this.fetchAllVolumes(seriesId, shopName, session);
 
     const volumes: VolumeInfo[] = allBooks.map((book) => {
       const freeUrls = book.free_streaming_url ?? [];
@@ -145,7 +158,7 @@ export class DmmBooksScraper implements MetadataProvider {
     const title = pv.volumes.title;
 
     return {
-      titleId,
+      titleId: `${seriesId}:${contentId}`,
       title,
       seriesTitle,
       author,
