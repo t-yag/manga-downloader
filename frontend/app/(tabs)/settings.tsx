@@ -97,6 +97,7 @@ export default function SettingsScreen() {
   const [pathTemplate, setPathTemplate] = useState("");
   const [removeKindleAuthorRoles, setRemoveKindleAuthorRoles] = useState(false);
   const [removeKindleAuthorSpaces, setRemoveKindleAuthorSpaces] = useState(false);
+  const [removeKindleBlackBars, setRemoveKindleBlackBars] = useState(true);
   const [pageFilenameTemplate, setPageFilenameTemplate] = useState(DEFAULT_PAGE_FILENAME_TEMPLATE);
   const [showTemplateInfo, setShowTemplateInfo] = useState(false);
   const [showPageTemplateInfo, setShowPageTemplateInfo] = useState(false);
@@ -121,6 +122,7 @@ export default function SettingsScreen() {
       setPageFilenameTemplate(savedPageFilenameTemplate);
       setRemoveKindleAuthorRoles(settings["download.removeKindleAuthorRoles"] === true);
       setRemoveKindleAuthorSpaces(settings["download.removeKindleAuthorSpaces"] === true);
+      setRemoveKindleBlackBars(settings["download.removeKindleBlackBars"] !== false);
       setDiscordBotToken((settings["discord.botToken"] as string) ?? "");
       setDiscordChannelId((settings["discord.channelId"] as string) ?? "");
       setDiscordBotEnabled((settings["discord.botEnabled"] as boolean) ?? false);
@@ -135,6 +137,7 @@ export default function SettingsScreen() {
       pathTemplate !== ((settings["download.pathTemplate"] as string) ?? "{title}/\\[{author}\\] {title} 第{volume:2}{unit_ja}[ - ({tags})]") ||
       removeKindleAuthorRoles !== (settings["download.removeKindleAuthorRoles"] === true) ||
       removeKindleAuthorSpaces !== (settings["download.removeKindleAuthorSpaces"] === true) ||
+      removeKindleBlackBars !== (settings["download.removeKindleBlackBars"] !== false) ||
       pageFilenameTemplate !== savedPageFilenameTemplate);
 
   const pageFilenamePreview = pageFilenameTemplate.replace(
@@ -204,6 +207,7 @@ export default function SettingsScreen() {
         "download.pageFilenameTemplate": pageFilenameTemplate,
         "download.removeKindleAuthorRoles": removeKindleAuthorRoles,
         "download.removeKindleAuthorSpaces": removeKindleAuthorSpaces,
+        "download.removeKindleBlackBars": removeKindleBlackBars,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["settings"] });
@@ -583,6 +587,19 @@ export default function SettingsScreen() {
         </View>
         <Text style={styles.templatePreview}>
           例: 羽賀 ソウケン, 月夜 涙 → 羽賀ソウケン, 月夜涙
+        </Text>
+        <View style={styles.switchRow}>
+          <Text style={[styles.switchLabel, { flex: 1 }]}>Kindleの上下の黒帯を除去する</Text>
+          <Switch
+            accessibilityLabel="Kindleの上下の黒帯を除去する"
+            value={removeKindleBlackBars}
+            onValueChange={setRemoveKindleBlackBars}
+            trackColor={{ false: colors.bgElevated, true: colors.accent }}
+            thumbColor={colors.white}
+          />
+        </View>
+        <Text style={styles.templatePreview}>
+          巻内の全ページを調べ、共通する黒帯だけを上下から同じ幅で取り除きます。
         </Text>
         <View style={styles.fieldLabelRow}>
           <Text style={[styles.fieldLabel, { marginTop: 0, marginBottom: 0 }]}>ページ名テンプレート（ZIP内）</Text>

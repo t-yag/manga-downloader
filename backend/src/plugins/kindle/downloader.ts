@@ -1,6 +1,8 @@
 import fs from "fs/promises";
-import path from "path";
+import { getSettingValue } from "../../api/routes/settings.js";
 import type { Page } from "puppeteer";
+import { KindleCapture } from "./capture.js";
+import { startKindleDebug } from "./debug.js";
 import { launchBrowser } from "../browser.js";
 import { logger } from "../../logger.js";
 import type {
@@ -53,32 +55,6 @@ async function waitForVisibleImage(page: Page, timeoutMs = 30000): Promise<strin
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error("Timeout waiting for page image to load");
-}
-
-/**
- * Capture the currently visible page image via Canvas.
- * Returns JPEG buffer at the image's native resolution.
- */
-async function captureCurrentPage(page: Page): Promise<Buffer> {
-  const dataUrl = await page.evaluate(() => {
-    const imgs = document.querySelectorAll<HTMLImageElement>(".kg-full-page-img img");
-    for (const img of imgs) {
-      const rect = img.getBoundingClientRect();
-      if (Math.abs(rect.left) < 10 && img.src && img.src.startsWith("blob:")) {
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Failed to get canvas context");
-        ctx.drawImage(img, 0, 0);
-        return canvas.toDataURL("image/jpeg", 0.95);
-      }
-    }
-    throw new Error("No visible page image found");
-  });
-
-  const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, "");
-  return Buffer.from(base64, "base64");
 }
 
 /**
@@ -149,13 +125,15 @@ export class KindleDownloader implements Downloader {
 
     const startTime = Date.now();
 
+    const trim = getSettingValue<boolean>("download.removeKindleBlackBars") !== false;
     const browser = await launchBrowser({
       headless: true,
       defaultViewport: VIEWPORT,
     });
-    const page = await browser.newPage();
+    let capture: KindleCapture | undefined;
 
     try {
+      const page = await browser.newPage();
       // Set cookies
       await page.setCookie(
         ...session.cookies.map((c) => ({
@@ -224,18 +202,13 @@ export class KindleDownloader implements Downloader {
       let pageCount = 0;
       let unchangedCount = 0;
       let prevSrc = await getVisibleImageSrc(page);
-      let totalSize = 0;
-
-      // Capture the first page
-      const firstBuf = await captureCurrentPage(page);
-      const firstPath = path.join(job.outputDir, "0001.jpg");
-      await fs.writeFile(firstPath, firstBuf);
-      pageCount++;
-      totalSize += firstBuf.length;
+      capture = new KindleCapture(job.outputDir, trim, await startKindleDebug(job.jobId));
+      const captureWeight = trim ? 0.7 : 0.8;
+      await capture.add(page, ++pageCount);
 
       yield {
         phase: "downloading",
-        progress: 0.15 + (0.8 * 1) / totalPages,
+        progress: 0.15 + captureWeight / totalPages,
         currentPage: 1,
         totalPages,
         message: `Page 1/${totalPages}`,
@@ -262,19 +235,12 @@ export class KindleDownloader implements Downloader {
         unchangedCount = 0;
         prevSrc = currentSrc;
 
-        pageCount++;
-        const buf = await captureCurrentPage(page);
-        const filePath = path.join(
-          job.outputDir,
-          String(pageCount).padStart(4, "0") + ".jpg",
-        );
-        await fs.writeFile(filePath, buf);
-        totalSize += buf.length;
+        await capture.add(page, ++pageCount);
 
-        const progress = 0.15 + (0.8 * pageCount) / totalPages;
+        const progress = 0.15 + (captureWeight * pageCount) / totalPages;
         yield {
           phase: "downloading",
-          progress: Math.min(progress, 0.95),
+          progress: Math.min(progress, 0.15 + captureWeight),
           currentPage: pageCount,
           totalPages,
           message: `Page ${pageCount}/${totalPages}`,
@@ -289,16 +255,27 @@ export class KindleDownloader implements Downloader {
         totalPages = pageCount;
       }
 
+      for await (const number of capture.finish()) {
+        yield {
+          phase: "downloading",
+          progress: 0.85 + 0.1 * number / totalPages,
+          currentPage: number,
+          totalPages,
+          message: `ページを保存中 ${number}/${totalPages}`,
+        };
+      }
+
       yield { phase: "done", progress: 1, message: "Complete" };
 
       return {
         totalPages,
         totalTime: Date.now() - startTime,
         filePath: job.outputDir,
-        fileSize: totalSize,
+        fileSize: capture.totalSize,
       };
     } finally {
       await browser.close().catch(() => {});
+      await capture?.cleanup();
     }
   }
 }

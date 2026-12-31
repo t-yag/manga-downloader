@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   "download.pageFilenameTemplate": DEFAULT_PAGE_FILENAME_TEMPLATE,
   "download.removeKindleAuthorRoles": false,
   "download.removeKindleAuthorSpaces": false,
+  "download.removeKindleBlackBars": true,
   "download.concurrency": 1,
   "download.retryCount": 3,
   "download.requestInterval": 0,

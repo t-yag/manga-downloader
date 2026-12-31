@@ -100,6 +100,26 @@ BOOKLIVE_DEBUG_STRIPS=1 docker compose up -d --build
 `BOOKLIVE_DEBUG_STRIPS=0 docker compose up -d backend` で無効にできます。
 記録したデータは通常のZIPには含まれず、自動削除されません。
 
+#### Kindleの上下の黒帯を除去する
+
+「設定」→「ダウンロード設定」で切り替えられます（初期値はオン）。変更を保存すると次のダウンロードから反映されます。
+オンの場合、全ページを一時的にPNGで保存し、全ページの上下端に共通する完全な黒の行数を調べます。
+上下それぞれから巻全体で同じ行数を除去します。共通幅が2行未満、または最も短いページの高さの10%を超える場合は除去しません。
+元の高さの差は維持し、余白の追加や拡大縮小は行いません。
+
+#### Kindleの上下の黒帯を調べる
+
+通常は無効です。Dockerでは `KINDLE_DEBUG_PAGES=1 docker compose up -d --build backend`、
+ローカルでは `backend` で `KINDLE_DEBUG_PAGES=1 pnpm dev` を実行し、対象の巻を再ダウンロードします。
+
+`backend/data/kindle-debug/job_<ジョブID>_<識別子>/page_001/` などの `layout.json` に
+表示位置・サイズ（CSSピクセル）と、黒帯除去・JPEG変換前後の画像サイズ・上下端から連続する透明行と黒い行の数を記録します。
+各行の99%以上が透明（αが8以下）または黒（αが247以上かつRGB各値が16以下）ならその行を数えます。
+先頭5ページと、JPEGで初めて黒い行を検出したページには `canvas.png` と `output.jpg` も保存します。
+
+有効な間はKindleの全巻が対象です。記録はZIPに含まれず、自動削除されません。
+調査後は `KINDLE_DEBUG_PAGES=0 docker compose up -d backend` で無効にできます。
+
 #### フロントエンドからバックエンドへの接続
 
 フロントエンドの設定画面でサーバーURLを指定します。
